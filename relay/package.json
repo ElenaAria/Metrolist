@@ -1,0 +1,16 @@
+{
+  "name": "asteri-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/relay.test.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261214.1",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.175.0"
+  }
+}

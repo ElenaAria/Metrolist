@@ -1957,6 +1957,16 @@
     <!-- Translators: Input hint for device connect name in the Device Connect. -->
     <!-- Translators: Input hint for device connect name in the Device Connect. -->
     <string name="device_connect_name_hint">How this device appears to others on your network</string>
+    <!-- Translators: Field label for the server that connects paired devices on different networks in the Device Connect. -->
+    <string name="device_connect_relay_title">Remote connection server</string>
+    <!-- Translators: Input hint for the remote connection server address in the Device Connect. -->
+    <string name="device_connect_relay_hint">Relay address, such as https://asteri-relay.example.workers.dev</string>
+    <!-- Translators: Description shown when no remote connection server is set in the Device Connect. -->
+    <string name="device_connect_relay_not_set">Not set. Paired devices connect only on the same network.</string>
+    <!-- Translators: Description shown when the remote connection server address cannot be used in the Device Connect. -->
+    <string name="device_connect_relay_invalid">Enter an https:// address.</string>
+    <!-- Translators: Description of the remote connection server in the Device Connect. %1$s is the server address. -->
+    <string name="device_connect_relay_active">Paired devices on other networks connect through %1$s</string>
     <!-- Translators: Message explaining no devices in the Device Connect. -->
     <string name="device_connect_no_devices">No devices found on the network yet.</string>
     <!-- Translators: Label for disconnect in the Device Connect. -->

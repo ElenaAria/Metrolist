@@ -791,6 +791,7 @@ class Settings(
     var deviceConnectDeviceId by preference("")
     var deviceConnectDeviceName by preference("")
     var deviceConnectPairedDevices by preference("")
+    var deviceConnectRelayUrl by preference("")
     var deviceConnectDefaultDeviceId by preference(DeviceConnectDefaultDeviceIdKey, "")
 
     var swipeThumbnail by preference(true)

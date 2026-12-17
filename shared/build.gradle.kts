@@ -656,6 +656,20 @@ val generateBuildConfig =
                 "LYPRIO_HMAC_KEY must be a base64-encoded 32-byte key"
             }
         }
+        // Asteri's own Device Connect relay; a URL saved in Device Connect settings overrides it.
+        val asteriRelayUrl =
+            providers
+                .gradleProperty("ASTERI_RELAY_URL")
+                .filter { it.isNotEmpty() }
+                .orElse(providers.environmentVariable("ASTERI_RELAY_URL").filter { it.isNotEmpty() })
+                .orElse(providers.provider { localProperties.getProperty("ASTERI_RELAY_URL").orEmpty() }.filter { it.isNotEmpty() })
+                .orElse(providers.provider { "" })
+                .get()
+                .trim()
+        require(asteriRelayUrl.none { it == '"' || it == '\\' || it == '$' || it.isWhitespace() }) {
+            "ASTERI_RELAY_URL must be a plain URL"
+        }
+        inputs.property("asteriRelayUrl", asteriRelayUrl)
         inputs.property("lastFmKey", lastFmKey)
         inputs.property("lastFmSecret", lastFmSecret)
         // shortcut: BuildConfig is per invocation, so an Izzy build leaves Lyprio out of every APK it assembles; build Izzy alone.
@@ -695,6 +709,7 @@ val generateBuildConfig =
                     const val LASTFM_SECRET = "${inputs.properties["lastFmSecret"]}"
                     const val LYPRIO_BASE_URL = "${inputs.properties["lyprioBaseUrl"]}"
                     const val LYPRIO_HMAC_KEY = "${inputs.properties["lyprioHmacKey"]}"
+                    const val ASTERI_RELAY_URL = "${inputs.properties["asteriRelayUrl"]}"
                     const val APP_VERSION = "${inputs.properties["appVersion"]}"
                     const val SOURCE_REVISION = "${inputs.properties["sourceRevision"]}"
                     const val BUNDLED_LANGUAGE_TAGS = "${inputs.properties["bundledLanguageTags"]}"

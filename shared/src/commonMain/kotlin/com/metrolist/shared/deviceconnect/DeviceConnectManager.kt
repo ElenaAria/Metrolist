@@ -12,6 +12,7 @@
 package com.metrolist.shared.deviceconnect
 
 import androidx.compose.runtime.snapshotFlow
+import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
@@ -43,8 +44,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -245,6 +248,24 @@ class DeviceConnectManager
         // Guarded by stateMutex; duplicate sockets represent one playback participant.
         private val playbackPeers = mutableSetOf<String>()
 
+        private val relay =
+            DeviceConnectRelayRendezvous(
+                scope = scope,
+                createClient = ::createDeviceConnectHttpClient,
+                hasLiveLink = ::hasLiveLink,
+                onPaired = ::onRelayPaired,
+                log = { message, error -> if (error == null) logInfo(message) else logDebug(message) },
+            )
+
+        init {
+            scope.launch {
+                _state
+                    .map { state -> state.enabled to state.pairedDevices.map { it.deviceId } }
+                    .distinctUntilChanged()
+                    .collect { syncRelayRendezvous() }
+            }
+        }
+
         suspend fun enable(context: Any?) {
             settings.deviceConnectEnabled = true
             enableRuntime(context)
@@ -335,6 +356,7 @@ class DeviceConnectManager
 
         /** Caller must hold [lifecycleMutex]. */
         private suspend fun disposeLocked() {
+            relay.stop()
             remote.stopAndAwait(pause = false)
             heartbeatJob?.cancel()
             heartbeatJob = null
@@ -862,7 +884,11 @@ class DeviceConnectManager
             session.start()
         }
 
-        private suspend fun handleIncomingChannel(channel: DeviceChannel) {
+        private suspend fun handleIncomingChannel(
+            channel: DeviceChannel,
+            expectedPeerId: String? = null,
+            allowNewPairing: Boolean = true,
+        ) {
             val identity = refreshAccountIdentity()
             val connId = "in-${stateMutex.withLock { ++connectionCounter }}"
             val remote = channel.remoteHost
@@ -899,7 +925,9 @@ class DeviceConnectManager
                         channel,
                         isIncoming = true,
                         identity = identity,
+                        allowNewPairing = allowNewPairing,
                         incomingAdmissionHeld = true,
+                        expectedPeerId = expectedPeerId,
                     )
                 }.getOrElse {
                     logError("[$connId] could not start session for ${remote ?: "unknown"}: ${it.message}", it)
@@ -1065,6 +1093,136 @@ class DeviceConnectManager
                     "Connection endpoint for $safeName ($host:$port) is unavailable; discovery remains active: ${e.message}"
                 if (firstFailure) logWarn(message, e) else logDebug(message)
             }
+        }
+
+        fun updateRelayUrl(url: String) {
+            settings.deviceConnectRelayUrl = url.trim()
+            scope.launch { syncRelayRendezvous() }
+        }
+
+        private fun hasLiveLink(peerDeviceId: String): Flow<Boolean> =
+            _state
+                .map { state ->
+                    state.peers.any { peer ->
+                        peer.id == peerDeviceId && (peer.state == PeerState.HANDSHAKING || peer.state == PeerState.CONNECTED)
+                    }
+                }.distinctUntilChanged()
+
+        private suspend fun syncRelayRendezvous() {
+            val baseUrl =
+                normalizeDeviceConnectRelayUrl(
+                    settings.deviceConnectRelayUrl.ifBlank { BuildConfig.ASTERI_RELAY_URL },
+                    allowInsecure = BuildConfig.DEBUG,
+                )
+            val localId = localInfo?.deviceId
+            val targets =
+                if (!_state.value.enabled || baseUrl == null || localId == null) {
+                    emptyList()
+                } else {
+                    val identity = stateMutex.withLock { accountIdentity } ?: identityProvider()
+                    pairStoreMutex.withLock { pairStore.pairsFor(identity) }.map { pair ->
+                        val side = deviceConnectRelaySide(localId, pair.peerDeviceId)
+                        DeviceConnectRelayTarget(
+                            peerDeviceId = pair.peerDeviceId,
+                            side = side,
+                            url = deviceConnectRelayEndpoint(baseUrl, deviceConnectRelayMailbox(pair.secret), side),
+                        )
+                    }
+                }
+            relay.sync(targets)
+        }
+
+        private suspend fun onRelayPaired(
+            target: DeviceConnectRelayTarget,
+            channel: DeviceChannel,
+        ) {
+            when (target.side) {
+                DeviceConnectRelaySide.INITIATOR -> {
+                    connectViaRelay(target.peerDeviceId, channel)
+                }
+
+                // Relay links only carry existing pairs; new pairing stays on the local network.
+                DeviceConnectRelaySide.RESPONDER -> {
+                    handleIncomingChannel(channel, expectedPeerId = target.peerDeviceId, allowNewPairing = false)
+                }
+            }
+        }
+
+        /** Runs an outgoing session to a paired device over a relay channel until it closes. */
+        private suspend fun connectViaRelay(
+            deviceId: String,
+            channel: DeviceChannel,
+        ) {
+            val identity = refreshAccountIdentity()
+            val connId = "out-${stateMutex.withLock { ++connectionCounter }}"
+            val peer =
+                stateMutex.withLock {
+                    val paired = _state.value.pairedDevices.firstOrNull { it.deviceId == deviceId }
+                    val existing = peerById[deviceId]
+                    if (!_state.value.enabled || paired == null || existing?.state?.isLiveConnectionState() == true) return@withLock null
+                    val name = sanitizeDeviceName(existing?.name ?: paired.deviceName).ifBlank { deviceId }
+                    (
+                        existing ?: PeerDevice(
+                            id = deviceId,
+                            name = name,
+                            host = DEVICE_CONNECT_RELAY_HOST,
+                            port = 0,
+                            state = PeerState.CONNECTING,
+                            model = paired.model,
+                            deviceType = paired.deviceType,
+                        )
+                    ).copy(host = DEVICE_CONNECT_RELAY_HOST, port = 0, serviceName = "", state = PeerState.HANDSHAKING)
+                        .also {
+                            peerById[deviceId] = it
+                            rebuildPeers()
+                        }
+                }
+            if (peer == null) {
+                channel.close()
+                return
+            }
+            if (!connectionSlots.tryAcquire()) {
+                logDebug("[$connId] relay connection to ${peer.name} skipped: limit ($MAX_CONNECTIONS) reached.")
+                channel.close()
+                finishFailedConnectAttempt(deviceId, DEVICE_CONNECT_RELAY_HOST, 0, "")
+                return
+            }
+            val link =
+                try {
+                    PeerSession(
+                        connectionId = connId,
+                        initial = peer,
+                        channel = channel,
+                        isIncoming = false,
+                        identity = identity,
+                        allowNewPairing = false,
+                        expectedPeerId = deviceId,
+                    )
+                } catch (error: Exception) {
+                    connectionSlots.release()
+                    channel.close()
+                    finishFailedConnectAttempt(deviceId, DEVICE_CONNECT_RELAY_HOST, 0, "")
+                    if (error is CancellationException) throw error
+                    logError("[$connId] could not start relay session with ${peer.name}: ${error.message}", error)
+                    return
+                }
+            val registered =
+                stateMutex.withLock {
+                    if (_state.value.enabled) {
+                        connections[connId] = link
+                        true
+                    } else {
+                        false
+                    }
+                }
+            if (!registered) {
+                connectionSlots.release()
+                channel.close()
+                return
+            }
+            logInfo("Relay connection to ${peer.name} opened.")
+            link.start()
+            link.awaitClosed()
         }
 
         private suspend fun reportDirectConnectionFailure() {
@@ -1822,6 +1980,7 @@ class DeviceConnectManager
                 val secret = pairSecret ?: return
                 val transcript = transcriptHash ?: return
                 if (!isIncoming ||
+                    !allowNewPairing ||
                     pairRequestReceived ||
                     deviceConnectPairingPath(localHasPair, peerHasPair) != DeviceConnectPairingPath.NEW_PAIR ||
                     payload.deviceId != peer.deviceId ||

@@ -16,12 +16,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.deviceconnect.DcSyncState
 import com.metrolist.shared.deviceconnect.DeviceConnectDirectConnection
 import com.metrolist.shared.deviceconnect.DeviceConnectManager
 import com.metrolist.shared.deviceconnect.DeviceConnectPlaybackStatus
 import com.metrolist.shared.deviceconnect.deviceConnectDeviceMetadata
 import com.metrolist.shared.deviceconnect.deviceConnectPeerStatus
+import com.metrolist.shared.deviceconnect.normalizeDeviceConnectRelayUrl
 import com.metrolist.shared.generated.resources.*
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.ui.icons.MetrolistIcons
@@ -35,6 +37,7 @@ data class DeviceConnectSettingsHost(
     val onEnabledChange: (Boolean) -> Unit,
     val onRequestPermission: () -> Unit = {},
     val onUpdateName: (String) -> Unit,
+    val onUpdateRelayUrl: (String) -> Unit,
     val onRescan: () -> Unit,
     val onConnectDirect: (String) -> Unit,
     val onPair: (String) -> Unit,
@@ -77,6 +80,20 @@ internal fun SettingsUiRegistryBuilder.deviceConnectPage(host: DeviceConnectSett
                 value = Settings.shared.deviceConnectDeviceName,
                 placeholder = stringResource(Res.string.device_connect_name_hint),
             ) { host.onUpdateName(it.trim()) }
+            val relayUrl = Settings.shared.deviceConnectRelayUrl.ifBlank { BuildConfig.ASTERI_RELAY_URL }
+            val normalizedRelayUrl = normalizeDeviceConnectRelayUrl(relayUrl, allowInsecure = BuildConfig.DEBUG)
+            text(
+                id = "deviceConnectRelayUrl",
+                title = stringResource(Res.string.device_connect_relay_title),
+                description =
+                    when {
+                        relayUrl.isBlank() -> stringResource(Res.string.device_connect_relay_not_set)
+                        normalizedRelayUrl == null -> stringResource(Res.string.device_connect_relay_invalid)
+                        else -> stringResource(Res.string.device_connect_relay_active, relayUrl)
+                    },
+                value = relayUrl,
+                placeholder = stringResource(Res.string.device_connect_relay_hint),
+            ) { host.onUpdateRelayUrl(it.trim()) }
             if (state.serverRunning) {
                 action(
                     id = "deviceConnectThisDevice",

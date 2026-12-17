@@ -24,6 +24,14 @@ Connect by IP address accepts the listener's current ephemeral port with `IPv4:p
 
 The same identity handshake, pairing proofs and encryption apply. A default playback device is used only when its authenticated connection is available and there is no active session. Unavailable defaults and local-file queues play locally. Cast and room ownership take precedence. Discovery alone never moves playback.
 
+## Remote connections
+
+Paired devices on different networks connect through the Asteri relay in [`relay/`](../relay/README.md). Set its address under Remote connection server, or build it in with `ASTERI_RELAY_URL`; a saved address overrides the built-in one. Release builds accept only `https://` or `wss://` addresses.
+
+While Device Connect is enabled, each device keeps one waiting relay socket per paired device that has no handshaking or connected link. Both devices derive the mailbox from their pair secret with HMAC-SHA-256, so the relay cannot link it to the devices or the secret. The device with the smaller ID dials as the initiator and the other device responds. Once the relay pairs the sockets, the usual handshake, pair proofs and encryption run over them with the paired device ID pinned. Relay sessions never start a new pairing; pair on the same network first.
+
+A local link to the same device closes the waiting relay socket, and a relay session ends when either device leaves. Waiting sockets send WebSocket pings every 20 seconds to keep NAT mappings and detect dead links. Failed relay connections back off from 2 seconds to 2 minutes.
+
 ## Trust and playback ownership
 
 Pairing is mutual and non-transitive. Each new pair needs approval, even within one account. Code-capable peers compare and approve the same code on both devices within a monotonic five-minute deadline. The account fingerprint is a discovery filter, not authorization.
