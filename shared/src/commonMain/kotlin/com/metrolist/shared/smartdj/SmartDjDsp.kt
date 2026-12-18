@@ -180,7 +180,7 @@ object SmartDjCurves {
 }
 
 /** One deck's effect chain. Engaging and releasing blend over 80 ms so effects never click. */
-internal class SmartDjDeckEffects(
+class SmartDjDeckEffects(
     private val sampleRate: Int,
     private val channels: Int,
 ) {
@@ -283,7 +283,7 @@ internal class SmartDjDeckEffects(
 }
 
 /** Soft ceiling for the effect output: transparent below -1 dBFS, smooth above it. */
-internal fun smartDjSoftClip(x: Float): Float {
+fun smartDjSoftClip(x: Float): Float {
     val knee = 0.89f
     val magnitude = abs(x)
     if (magnitude <= knee) return x

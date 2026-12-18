@@ -130,6 +130,7 @@ fun HomeScreen(
     onNavigateToPodcast: (String) -> Unit = {},
     onNavigateToRecognition: () -> Unit = {},
     onNavigateToWrapped: () -> Unit = {},
+    onNavigateToSmartDj: () -> Unit = {},
     onNavigateToBrowse: (String, String?, String) -> Unit = { _, _, _ -> },
     onNavigateToVideoBrowse: (String, String?, String) -> Unit = onNavigateToBrowse,
     onNavigateToHomeSection: (HomeShelf) -> Unit = {},
@@ -348,6 +349,9 @@ fun HomeScreen(
                                 label = { it.title },
                                 modifier = Modifier.padding(top = 1.dp),
                             )
+                        }
+                        item(key = "smart_dj_card") {
+                            SmartDjHomeCard(onClick = onNavigateToSmartDj)
                         }
                         item(key = "wrapped_card") {
                             WrappedHomeCard(

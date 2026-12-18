@@ -218,6 +218,7 @@ import com.metrolist.android.ui.screens.RecognitionHistoryScreen
 import com.metrolist.android.ui.screens.RecognitionScreen
 import com.metrolist.android.ui.screens.SearchScreen
 import com.metrolist.android.ui.screens.SettingsScreen
+import com.metrolist.android.ui.screens.SmartDjScreen
 import com.metrolist.android.ui.screens.settings.AndroidAboutScreen
 import com.metrolist.android.ui.screens.settings.AndroidAutoScreen
 import com.metrolist.android.ui.screens.settings.AndroidWrappedScreen
@@ -2612,6 +2613,7 @@ fun getEntryProvider(
                 onNavigateToPodcast = { podcastId -> navigator.navigate(Screen.Podcast(podcastId)) },
                 onNavigateToRecognition = { navigator.navigate(Screen.Recognition) },
                 onNavigateToWrapped = { navigator.navigate(Screen.Wrapped) },
+                onNavigateToSmartDj = { navigator.navigate(Screen.SmartDj) },
                 onNavigateToLibrary = { filter ->
                     filter?.let { Settings.shared.libraryFilter = it }
                     navigator.navigate(Screen.Library)
@@ -2702,6 +2704,9 @@ fun getEntryProvider(
                 onNavigateBack = { navigator.goBack() },
                 onNavigateToHistory = { navigator.navigate(Screen.RecognitionHistory) },
             )
+        }
+        entry<Screen.SmartDj>(metadata = navTabMetadata) {
+            SmartDjScreen(onNavigateBack = { navigator.goBack() })
         }
         entry<Screen.RecognitionHistory>(metadata = navTabMetadata) {
             RecognitionHistoryScreen(onNavigateBack = { navigator.goBack() })

@@ -1957,6 +1957,52 @@
     <!-- Translators: Input hint for device connect name in the Device Connect. -->
     <!-- Translators: Input hint for device connect name in the Device Connect. -->
     <string name="device_connect_name_hint">How this device appears to others on your network</string>
+    <!-- Translators: Name of the Smart DJ feature, which mixes songs like a DJ. -->
+    <string name="smart_dj" translatable="false">Smart DJ</string>
+    <!-- Translators: Subtitle of the Smart DJ card on the home screen. -->
+    <string name="smart_dj_home_subtitle">Mix songs like a real DJ</string>
+    <!-- Translators: Explanation at the top of the Smart DJ screen. -->
+    <string name="smart_dj_description">Smart DJ picks songs that fit and blends each one into the next like a DJ.</string>
+    <!-- Translators: Status shown while a Smart DJ session runs. -->
+    <string name="smart_dj_active">Smart DJ is on</string>
+    <!-- Translators: Status shown while Smart DJ blends the current song into the next one. -->
+    <string name="smart_dj_mixing">Mixing into the next song…</string>
+    <!-- Translators: Detected tempo of the current song. %1$d is beats per minute. -->
+    <string name="smart_dj_tempo">%1$d BPM</string>
+    <!-- Translators: Status shown after Smart DJ matched the tempo of two songs. -->
+    <string name="smart_dj_tempo_matched">Tempo matched</string>
+    <!-- Translators: Button that ends the Smart DJ session. -->
+    <string name="smart_dj_stop">Stop Smart DJ</string>
+    <!-- Translators: Heading for the choice between Smart DJ mixing styles. -->
+    <string name="smart_dj_mix_mode">Mix style</string>
+    <!-- Translators: Smart DJ mixing style that blends songs at their outro. -->
+    <string name="smart_dj_mode_smart">Smart transition</string>
+    <!-- Translators: Description of the smart transition mixing style. -->
+    <string name="smart_dj_mode_smart_desc">Starts at the outro, swaps the bass and fades out with an echo.</string>
+    <!-- Translators: Smart DJ mixing style that matches the tempo and beats of two songs. -->
+    <string name="smart_dj_mode_beatmatch">Beatmatch</string>
+    <!-- Translators: Description of the beatmatch mixing style. -->
+    <string name="smart_dj_mode_beatmatch_desc">Also matches the next song to the current tempo and lines up the beats.</string>
+    <!-- Translators: Heading for the ways to start Smart DJ. -->
+    <string name="smart_dj_start">Start Smart DJ</string>
+    <!-- Translators: Starts Smart DJ with recommendations that follow the current song. -->
+    <string name="smart_dj_start_recommendations">Start from this song</string>
+    <!-- Translators: Description of starting from the current song. %1$s is the song title. -->
+    <string name="smart_dj_start_recommendations_desc">Smart DJ follows %1$s with songs that fit.</string>
+    <!-- Translators: Starts Smart DJ and offers song choices before each mix. -->
+    <string name="smart_dj_start_choices">Let me choose</string>
+    <!-- Translators: Description of the Smart DJ mode that offers song choices. -->
+    <string name="smart_dj_start_choices_desc">Offers three songs that fit before each mix.</string>
+    <!-- Translators: Starts Smart DJ on the queue or playlist that is playing. -->
+    <string name="smart_dj_start_queue">Mix my queue</string>
+    <!-- Translators: Description of mixing the user's own queue or playlist. -->
+    <string name="smart_dj_start_queue_desc">Mixes the playlist or queue you are playing, ordered for smooth tempo steps.</string>
+    <!-- Translators: Message shown when Smart DJ needs a song to start from. -->
+    <string name="smart_dj_no_song">Play a song or playlist first, then start Smart DJ here.</string>
+    <!-- Translators: Heading for the songs Smart DJ offers to play next. -->
+    <string name="smart_dj_choices">Choose what plays next</string>
+    <!-- Translators: Hint below the songs Smart DJ offers. -->
+    <string name="smart_dj_choices_hint">Tap a song to mix it in next. Otherwise Smart DJ picks the first one.</string>
     <!-- Translators: Field label for the server that connects paired devices on different networks in the Device Connect. -->
     <string name="device_connect_relay_title">Remote connection server</string>
     <!-- Translators: Input hint for the remote connection server address in the Device Connect. -->

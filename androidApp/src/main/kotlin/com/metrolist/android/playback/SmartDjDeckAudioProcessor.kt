@@ -19,7 +19,7 @@ import java.nio.ByteBuffer
  * It sits before silence skipping and Sonic, so its timeline is the song's own.
  */
 @OptIn(UnstableApi::class)
-internal class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
+class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
     private var analyzer: SmartDjAnalyzer? = null
     private var effects: SmartDjDeckEffects? = null
     private var samples = ShortArray(0)
@@ -90,7 +90,7 @@ internal class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         if (samples.size < count) samples = ShortArray(count)
         inputBuffer.asShortBuffer().get(samples, 0, count)
         if (analyzing) analyzer?.accept(samples, count)
-        if (!shaping || chain == null) {
+        if (!shaping) {
             pendingInput = inputBuffer
             pendingOutput = inputBuffer.duplicate().order(inputBuffer.order())
             return

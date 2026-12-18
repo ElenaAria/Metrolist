@@ -60,6 +60,9 @@ sealed class Screen : NavKey {
     data object RecognitionHistory : Screen()
 
     @Serializable
+    data object SmartDj : Screen()
+
+    @Serializable
     data object Login : Screen()
 
     @Serializable
