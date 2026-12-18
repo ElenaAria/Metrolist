@@ -86,7 +86,13 @@ import com.metrolist.shared.generated.resources.remove_download
 import com.metrolist.shared.generated.resources.removed_dislike
 import com.metrolist.shared.generated.resources.removed_download
 import com.metrolist.shared.generated.resources.sleep_timer
+import com.metrolist.shared.generated.resources.smart_dj
+import com.metrolist.shared.generated.resources.smart_dj_menu_off
+import com.metrolist.shared.generated.resources.smart_dj_menu_on
 import com.metrolist.shared.generated.resources.smart_dj_mix_mode
+import com.metrolist.shared.generated.resources.smart_dj_mix_now
+import com.metrolist.shared.generated.resources.smart_dj_mix_now_desc
+import com.metrolist.shared.generated.resources.smart_dj_mixing
 import com.metrolist.shared.generated.resources.smart_dj_mode_beatmatch
 import com.metrolist.shared.generated.resources.smart_dj_mode_smart
 import com.metrolist.shared.generated.resources.song_details
@@ -105,6 +111,7 @@ import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.settings.targetHeight
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjMixMode
+import com.metrolist.shared.smartdj.SmartDjSource
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.LocalPlayerAppColorScheme
@@ -163,6 +170,7 @@ fun PlayerMenu(
     extraActions: List<PlayerMenuAction> = emptyList(),
 ) {
     val smartDjState by SmartDj.state.collectAsState()
+    val smartDjLive by SmartDj.live.collectAsState()
     var smartDjMixMode by remember { mutableStateOf(SmartDj.mixMode) }
     val appColorScheme = LocalPlayerAppColorScheme.current ?: MaterialTheme.colorScheme
     val suggestedToHostText = stringResource(Res.string.suggested_to_host)
@@ -584,22 +592,42 @@ fun PlayerMenu(
                                 }
                             }
 
-                            if (smartDjState.active) {
-                                item {
-                                    PlayerMenuActionGroup(
-                                        actions =
-                                            listOf(
+                            item {
+                                val modeName =
+                                    stringResource(
+                                        if (smartDjMixMode == SmartDjMixMode.SMART) {
+                                            Res.string.smart_dj_mode_smart
+                                        } else {
+                                            Res.string.smart_dj_mode_beatmatch
+                                        },
+                                    )
+                                PlayerMenuActionGroup(
+                                    actions =
+                                        listOfNotNull(
+                                            PlayerMenuAction(
+                                                icon = MetrolistIconsOutlined.AutoAwesome,
+                                                title = stringResource(Res.string.smart_dj),
+                                                description =
+                                                    when {
+                                                        smartDjState.transitionActive -> stringResource(Res.string.smart_dj_mixing)
+                                                        smartDjState.active -> stringResource(Res.string.smart_dj_menu_on, modeName)
+                                                        else -> stringResource(Res.string.smart_dj_menu_off)
+                                                    },
+                                                enabled = smartDjState.active || currentSong != null,
+                                                onClick = {
+                                                    if (smartDjState.active) {
+                                                        SmartDj.stop()
+                                                    } else {
+                                                        // Mixes the playlist or queue that is playing, without leaving it.
+                                                        currentSong?.let { SmartDj.start(SmartDjSource.PLAYLIST, it.toSongItem()) }
+                                                    }
+                                                },
+                                            ),
+                                            if (smartDjState.active) {
                                                 PlayerMenuAction(
-                                                    icon = MetrolistIconsOutlined.AutoAwesome,
+                                                    icon = MetrolistIcons.Outlined.Tune,
                                                     title = stringResource(Res.string.smart_dj_mix_mode),
-                                                    description =
-                                                        stringResource(
-                                                            if (smartDjMixMode == SmartDjMixMode.SMART) {
-                                                                Res.string.smart_dj_mode_smart
-                                                            } else {
-                                                                Res.string.smart_dj_mode_beatmatch
-                                                            },
-                                                        ),
+                                                    description = modeName,
                                                     onClick = {
                                                         val next =
                                                             if (smartDjMixMode ==
@@ -612,10 +640,26 @@ fun PlayerMenu(
                                                         SmartDj.mixMode = next
                                                         smartDjMixMode = next
                                                     },
-                                                ),
-                                            ),
-                                    )
-                                }
+                                                )
+                                            } else {
+                                                null
+                                            },
+                                            if (smartDjState.active) {
+                                                PlayerMenuAction(
+                                                    icon = MetrolistIcons.Outlined.FastForward,
+                                                    title = stringResource(Res.string.smart_dj_mix_now),
+                                                    description = stringResource(Res.string.smart_dj_mix_now_desc),
+                                                    enabled = smartDjLive.canMixNow && !smartDjState.transitionActive,
+                                                    onClick = {
+                                                        SmartDj.mixNow()
+                                                        onDismiss()
+                                                    },
+                                                )
+                                            } else {
+                                                null
+                                            },
+                                        ),
+                                )
                             }
 
                             item {

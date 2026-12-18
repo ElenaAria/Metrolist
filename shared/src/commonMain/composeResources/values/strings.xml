@@ -2063,6 +2063,12 @@
     <string name="smart_dj_search">Search</string>
     <!-- Translators: Message shown when the Smart DJ song search fails. -->
     <string name="smart_dj_search_failed">Search failed. Try again.</string>
+    <!-- Translators: Description of the Smart DJ item in the player menu while Smart DJ is off. -->
+    <string name="smart_dj_menu_off">Mix this queue like a DJ</string>
+    <!-- Translators: Description of the Smart DJ item in the player menu while Smart DJ is on. %1$s is the mix style, such as Beatmatch. -->
+    <string name="smart_dj_menu_on">On · %1$s · Tap to turn off</string>
+    <!-- Translators: Description of the Mix now item in the player menu. -->
+    <string name="smart_dj_mix_now_desc">Start the next mix right away</string>
     <!-- Translators: Field label for the server that connects paired devices on different networks in the Device Connect. -->
     <string name="device_connect_relay_title">Remote connection server</string>
     <!-- Translators: Input hint for the remote connection server address in the Device Connect. -->

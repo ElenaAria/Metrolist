@@ -34,7 +34,7 @@ On synthetic tracks between 92 and 140 BPM the tempo error stays below 0.05 % an
 
 Beatmatch mode starts the incoming song 8 seconds early at zero volume so its deck learns the beat grid. The planner then matches its tempo within 8 %, trying half and double time, and nudges it by at most 4 % until the beats line up. Sonic keeps the pitch the user chose. After the transition the song returns to its own tempo over 8 seconds. When either tempo is unknown, the transition mixes without tempo changes.
 
-Mix style is chosen on the Smart DJ screen, and from the player menu while a session runs.
+Mix style is chosen on the Smart DJ screen or in the player menu. The player menu also turns Smart DJ on for the queue that is playing, without leaving it, and offers **Mix now** while a session runs.
 
 ## Whole-song maps
 
