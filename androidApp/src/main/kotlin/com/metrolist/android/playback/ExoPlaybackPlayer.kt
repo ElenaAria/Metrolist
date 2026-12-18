@@ -85,6 +85,7 @@ import com.metrolist.shared.playback.playbackNormalizationGain
 import com.metrolist.shared.playback.playbackOutputGain
 import com.metrolist.shared.playback.songsShareAlbum
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongMetadataState
@@ -135,6 +136,8 @@ import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val PREPARATION_TIMEOUT_MS = 15_000L
+private const val SMART_DJ_MIN_TEMPO = 0.9f
+private const val SMART_DJ_MAX_TEMPO = 1.1f
 private const val RELEASE_STATS_TIMEOUT_MS = 2_000L
 private const val MUSIC_VIDEO_TAG = "MusicVideo"
 private const val RESTART_CURRENT_ITEM_THRESHOLD_MS = 5_000L
@@ -391,6 +394,12 @@ class ExoPlaybackPlayer(
             .build()
     private val silenceSupport = mutableMapOf<ExoPlayer, SilenceSkippingSupport>()
     private val normalizationProcessors = WeakHashMap<ExoPlayer, NormalizationAudioProcessor>()
+    private val smartDjDecks = WeakHashMap<ExoPlayer, SmartDjDeckAudioProcessor>()
+
+    // Smart DJ tempo factors on top of the user's speed, applied by `setPlaybackParameters`.
+    @Volatile private var smartDjCurrentTempo = 1f
+
+    @Volatile private var smartDjNextTempo = 1f
     private val audioTrackConfigurations = WeakHashMap<ExoPlayer, AudioTrackConfig>()
     private val playerInstanceIds = WeakHashMap<Player, Long>()
     private val pendingVolumeLogs = mutableMapOf<Player, Job>()
@@ -419,12 +428,14 @@ class ExoPlaybackPlayer(
         audioSessionId: Int = sharedAudioSessionId,
     ): ExoPlayer {
         val normalization = NormalizationAudioProcessor { it.normalizationGain().coerceAtLeast(1f) }
+        val smartDjDeck = SmartDjDeckAudioProcessor()
         lateinit var createdPlayer: ExoPlayer
         var routeObserved = false
         val silence =
             SilenceSkippingSupport(
                 context,
                 normalization,
+                smartDjDeck,
                 onAudioOutputEvent = { event, details ->
                     scope.launch {
                         recordPlaybackState(
@@ -470,6 +481,7 @@ class ExoPlaybackPlayer(
                         Player.REPEAT_MODE_OFF
                     }
                 normalizationProcessors[this] = normalization
+                smartDjDecks[this] = smartDjDeck
                 silenceSupport[this] = silence
                 silence.attach(this)
                 val player = this
@@ -1017,7 +1029,7 @@ class ExoPlaybackPlayer(
             snapshotFlow {
                 Triple(
                     EqualizerProfiles.configuration,
-                    Settings.shared.skipSilence to Settings.shared.crossfadeEnabled,
+                    Settings.shared.skipSilence to SmartDj.effectiveCrossfadeEnabled(),
                     Settings.shared.audioNormalization to Settings.shared.loudnessLevel,
                 )
             }.combine(AudioSpectrumMeter.hasConsumers) { _, _ -> Unit }
@@ -1050,7 +1062,9 @@ class ExoPlaybackPlayer(
                     _playbackSpeed,
                 ) { playing, wantsPlayback, state, visible, speed ->
                     Triple(shouldSamplePlaybackProgress(playing, wantsPlayback, state), visible, speed)
-                }.combine(snapshotFlow { Settings.shared.crossfadeEnabled to Settings.shared.crossfadeDuration }) { playback, crossfade ->
+                }.combine(
+                    snapshotFlow { SmartDj.effectiveCrossfadeEnabled() to Settings.shared.crossfadeDuration },
+                ) { playback, crossfade ->
                     playback to crossfade
                 }.combine(sleepingForOffloadState) { state, sleeping ->
                     state to sleeping
@@ -1850,8 +1864,8 @@ class ExoPlaybackPlayer(
             if (startPaused && positionMs == 0L && !resource.hasVideo && !resource.isLive &&
                 currentResource?.hasVideo == false && currentResource?.isLive == false &&
                 (
-                    !Settings.shared.crossfadeEnabled ||
-                        (Settings.shared.crossfadeGapless && songsShareAlbum(queue.currentSong(), queue.peekNext()))
+                    !SmartDj.effectiveCrossfadeEnabled() ||
+                        (SmartDj.effectiveCrossfadeGapless() && songsShareAlbum(queue.currentSong(), queue.peekNext()))
                 )
             ) {
                 return@withContext try {
@@ -2140,10 +2154,37 @@ class ExoPlaybackPlayer(
         applyPlaybackGains()
     }
 
+    override val currentSmartDjDeck: SmartDjDeckAudioProcessor?
+        get() = smartDjDecks[exo]
+
+    override val nextSmartDjDeck: SmartDjDeckAudioProcessor?
+        get() = nextPlayer?.let { smartDjDecks[it] }
+
+    override fun setSmartDjTempo(
+        current: Float,
+        next: Float,
+    ) {
+        synchronized(tempoPitchLock) {
+            smartDjCurrentTempo = current.coerceIn(SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
+            smartDjNextTempo = next.coerceIn(SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
+            val parameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
+            setPlaybackParameters(exo, parameters)
+            nextPlayer?.let { setPlaybackParameters(it, parameters) }
+        }
+    }
+
     private fun setPlaybackParameters(
         player: ExoPlayer,
-        parameters: PlaybackParameters,
+        requested: PlaybackParameters,
     ) {
+        val tempo =
+            when {
+                player === exo -> smartDjCurrentTempo
+                player === nextPlayer -> smartDjNextTempo
+                else -> 1f
+            }
+        // Beatmatching changes tempo only; Sonic keeps the pitch the user chose.
+        val parameters = if (tempo == 1f) requested else PlaybackParameters(requested.speed * tempo, requested.pitch)
         if (parameters.speed == 1f && parameters.pitch == 1f) {
             player.playbackParameters = parameters
             updateOffloadPreferences(player, parameters)
@@ -2176,14 +2217,14 @@ class ExoPlaybackPlayer(
                     skipSilence = Settings.shared.skipSilence,
                     speed = parameters.speed,
                     pitch = parameters.pitch,
-                    crossfade = Settings.shared.crossfadeEnabled,
+                    crossfade = SmartDj.effectiveCrossfadeEnabled(),
                     meterActive = AudioSpectrumMeter.hasConsumers.value,
                     audioResourceAvailable = resource != null,
                     outputFailed = offloadFailed,
                 ).canOffload
         val requireGapless =
             nextPlaylistIndex != C.INDEX_UNSET &&
-                Settings.shared.crossfadeGapless &&
+                SmartDj.effectiveCrossfadeGapless() &&
                 songsShareAlbum(currentSongValue, nextPlaylistSong)
         val mode =
             if (canOffload) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
@@ -2346,6 +2387,7 @@ class ExoPlaybackPlayer(
     }
 
     private fun cancelNextInternal(preserveTransitionGain: Boolean = false) {
+        smartDjNextTempo = 1f
         nextGeneration++
         val playlistIndex = nextPlaylistIndex
         val isPlayingPreload = playlistIndex in 0 until exo.mediaItemCount && playlistIndex == exo.currentMediaItemIndex
@@ -2494,6 +2536,8 @@ class ExoPlaybackPlayer(
         nextPlayerListener?.let(candidate::removeListener)
         nextPlayerListener = null
         exo = candidate
+        smartDjCurrentTempo = smartDjNextTempo
+        smartDjNextTempo = 1f
         candidate.repeatMode = if (repeatOneEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         sharedAudioSessionId = candidate.audioSessionId
         if (!usesPlaylist) offloadSleepStallTracker.reset()
