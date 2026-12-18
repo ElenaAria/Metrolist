@@ -55,6 +55,10 @@ data class SmartDjLive(
     val nextMixInMs: Long? = null,
     val canMixNow: Boolean = false,
     val manualCrossfader: Boolean = false,
+    /** The transition planned from both song maps, once both songs are analyzed. */
+    val plan: SmartDjMixPlan? = null,
+    /** True while either song is still being analyzed as a whole. */
+    val analyzing: Boolean = false,
 )
 
 sealed interface SmartDjCommand {
@@ -177,6 +181,30 @@ object SmartDj {
                     lastTempoMatched = if (active) tempoMatched else it.lastTempoMatched,
                 )
             }
+        }
+    }
+
+    /** Whole-song maps of recent songs, keyed by video ID. */
+    object Maps {
+        private const val MAX_ENTRIES = 24
+        private val lock = SynchronizedObject()
+        private val maps = linkedMapOf<String, SmartDjSongMap>()
+
+        fun get(videoId: String?): SmartDjSongMap? =
+            videoId?.let {
+                synchronized(lock) { maps[it] }
+            }
+
+        fun put(
+            videoId: String,
+            map: SmartDjSongMap,
+        ) {
+            synchronized(lock) {
+                maps.remove(videoId)
+                maps[videoId] = map
+                while (maps.size > MAX_ENTRIES) maps.remove(maps.keys.first())
+            }
+            map.bpm?.takeIf { map.hasGrid }?.let { Tempos.record(videoId, it) }
         }
     }
 

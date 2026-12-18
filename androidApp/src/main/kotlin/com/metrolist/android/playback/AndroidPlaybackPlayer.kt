@@ -123,6 +123,9 @@ interface AndroidPlaybackPlayer {
 
     fun setPlaybackPitch(pitch: Float)
 
+    /** Moves the prepared next player to [positionMs] before it starts, so Smart DJ can cue the incoming song. */
+    fun seekNextPlayback(positionMs: Long)
+
     /** Smart DJ deck in the audible player's PCM chain. */
     val currentSmartDjDeck: SmartDjDeckAudioProcessor?
 

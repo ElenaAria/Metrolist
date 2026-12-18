@@ -2037,6 +2037,32 @@
     <string name="smart_dj_style_vinyl">Vinyl stop</string>
     <!-- Translators: Transition style: a hard switch to the next song on a beat. -->
     <string name="smart_dj_style_cut">Cut</string>
+    <!-- Translators: Status while Smart DJ analyzes whole songs to plan the next mix. -->
+    <string name="smart_dj_analyzing">Analyzing the songs for the best mix…</string>
+    <!-- Translators: Heading of the transition Smart DJ suggests. %1$s is the transition style, such as Blend. -->
+    <string name="smart_dj_suggested_mix">Suggested mix: %1$s</string>
+    <!-- Translators: Details of the suggested mix. %1$s is where the current song starts mixing out, %2$s where the next song comes in, %3$s how long the mix lasts. -->
+    <string name="smart_dj_suggested_detail">Out at %1$s · In at %2$s · %3$s</string>
+    <!-- Translators: Tempos of the current and the next song. %1$d and %2$d are beats per minute. -->
+    <string name="smart_dj_tempo_pair">%1$d → %2$d BPM</string>
+    <!-- Translators: Reason for a suggested mix: the next song's intro plays over the current song's outro. -->
+    <string name="smart_dj_reason_intro">Intro over outro</string>
+    <!-- Translators: Reason for a suggested mix: the cut lands on the next song's drop. -->
+    <string name="smart_dj_reason_drop">Cut on the drop</string>
+    <!-- Translators: Reason for a suggested mix: the next song's tempo is matched. -->
+    <string name="smart_dj_reason_tempo">Tempo matched</string>
+    <!-- Translators: Reason for a suggested mix: the style hides a large tempo change. -->
+    <string name="smart_dj_reason_far">Hides a tempo change</string>
+    <!-- Translators: Reason for a suggested mix: silence at the start or end is skipped. -->
+    <string name="smart_dj_reason_silence">Skips silence</string>
+    <!-- Translators: Reason for a suggested mix: the mix starts at the beginning of a musical phrase. -->
+    <string name="smart_dj_reason_phrase">On a phrase</string>
+    <!-- Translators: Hint of the field that searches for the song a Smart DJ session starts from. -->
+    <string name="smart_dj_search_hint">Search a song to start from</string>
+    <!-- Translators: Button that runs the Smart DJ song search. -->
+    <string name="smart_dj_search">Search</string>
+    <!-- Translators: Message shown when the Smart DJ song search fails. -->
+    <string name="smart_dj_search_failed">Search failed. Try again.</string>
     <!-- Translators: Field label for the server that connects paired devices on different networks in the Device Connect. -->
     <string name="device_connect_relay_title">Remote connection server</string>
     <!-- Translators: Input hint for the remote connection server address in the Device Connect. -->

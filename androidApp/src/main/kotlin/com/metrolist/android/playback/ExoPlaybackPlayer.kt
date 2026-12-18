@@ -2157,6 +2157,14 @@ class ExoPlaybackPlayer(
         applyPlaybackGains()
     }
 
+    override fun seekNextPlayback(positionMs: Long) {
+        val candidate = nextPlayer ?: return
+        if (nextStarted || nextPlaylistIndex != C.INDEX_UNSET) return
+        val target = positionMs.coerceAtLeast(0L)
+        recordSeek(candidate, target, PlaybackSeekSource("replacement", mapOf("reason" to "smart_dj_cue")))
+        candidate.seekTo(target)
+    }
+
     override val currentSmartDjDeck: SmartDjDeckAudioProcessor?
         get() = smartDjDecks[exo]
 

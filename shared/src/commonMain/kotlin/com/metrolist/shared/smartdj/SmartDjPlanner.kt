@@ -40,6 +40,47 @@ data class SmartDjTransition(
     val style: SmartDjTransitionStyle = SmartDjTransitionStyle.BLEND,
     /** True when the user started it, so its timing is not tied to the end of the song. */
     val manual: Boolean = false,
+    /** Where the incoming song enters, from a mapped plan; null starts it where it was prepared. */
+    val cueInMs: Long? = null,
+    /** Tempo factor and matched incoming tempo from a mapped plan, when both beat grids are known. */
+    val plannedTempo: Double? = null,
+    val plannedIncomingBpm: Double? = null,
+)
+
+/** Why Smart DJ suggests a mapped transition; shown to the user. */
+enum class SmartDjMixReason {
+    /** The incoming intro plays over the outgoing outro. */
+    INTRO_OVER_OUTRO,
+
+    /** The cut lands on the incoming song's drop. */
+    DROP_ON_CUT,
+
+    /** The incoming tempo is matched to the outgoing one. */
+    TEMPO_MATCHED,
+
+    /** The tempos are too far apart to match, so the style hides the change. */
+    TEMPO_FAR,
+
+    /** Leading or trailing silence is skipped. */
+    SKIPS_SILENCE,
+
+    /** The mix starts on a phrase boundary of the outgoing song. */
+    PHRASE_ALIGNED,
+}
+
+/**
+ * A transition planned from two song maps: where the fade starts in the outgoing song, how long it
+ * lasts, and where the incoming song enters.
+ */
+data class SmartDjMixPlan(
+    val style: SmartDjTransitionStyle,
+    val mixOutMs: Long,
+    val fadeMs: Long,
+    val cueInMs: Long,
+    /** Incoming tempo factor in beatmatch mode, or null to keep both tempos. */
+    val tempo: Double?,
+    val matchedIncomingBpm: Double?,
+    val reasons: List<SmartDjMixReason>,
 )
 
 object SmartDjPlanner {
@@ -58,6 +99,7 @@ object SmartDjPlanner {
     const val VINYL_STOP_MS = 2_500L
     const val CUT_MS = 800L
     const val CUT_PREROLL_MS = 1_500L
+    private const val DEFAULT_BEAT_MS = 500.0
 
     private fun confidentBpm(profile: SmartDjTrackProfile?): Double? = profile?.bpm?.takeIf { profile.confidence >= MIN_CONFIDENCE }
 
@@ -251,6 +293,127 @@ object SmartDjPlanner {
             if (target < 0) return style
         }
         return SmartDjTransitionStyle.BLEND
+    }
+
+    /**
+     * Plans the best transition between two mapped songs. The fade starts on a phrase boundary near the
+     * outgoing outro; a long incoming intro is laid over that outro so the incoming song's full energy
+     * arrives as the outgoing one ends, a cut lands on the incoming drop, and far-apart tempos get a
+     * style that hides the change.
+     */
+    fun bestTransition(
+        mode: SmartDjMixMode,
+        outgoing: SmartDjSongMap,
+        incoming: SmartDjSongMap,
+        override: SmartDjTransitionStyle?,
+        recent: List<SmartDjTransitionStyle>,
+        roll: Double,
+    ): SmartDjMixPlan {
+        val reasons = mutableListOf<SmartDjMixReason>()
+        val outgoingBpm = outgoing.bpm.takeIf { outgoing.hasGrid }
+        val incomingBpm = incoming.bpm.takeIf { incoming.hasGrid }
+        val match = if (outgoingBpm != null && incomingBpm != null) tempoMatch(outgoingBpm, incomingBpm) else null
+        val farApart = outgoingBpm != null && incomingBpm != null && match == null
+        val beatMs = outgoing.beatPeriodMs.takeIf { outgoing.hasGrid } ?: DEFAULT_BEAT_MS
+        val introMs = (incoming.introEndMs - incoming.firstAudioMs).coerceAtLeast(0L)
+        val outroMs = (outgoing.lastAudioMs - outgoing.outroStartMs).coerceAtLeast(0L)
+        val lastRecent = recent.lastOrNull()
+        val shortOutro = outroMs < 16 * beatMs
+        val style =
+            override ?: when {
+                farApart && lastRecent != SmartDjTransitionStyle.ECHO_OUT && (shortOutro || roll < 0.6) -> SmartDjTransitionStyle.ECHO_OUT
+                farApart && lastRecent != SmartDjTransitionStyle.VINYL_STOP -> SmartDjTransitionStyle.VINYL_STOP
+                farApart -> SmartDjTransitionStyle.FILTER_SWEEP
+                incoming.dropMs != null && roll < 0.25 && lastRecent != SmartDjTransitionStyle.CUT -> SmartDjTransitionStyle.CUT
+                introMs >= 8 * beatMs -> SmartDjTransitionStyle.BLEND
+                lastRecent == SmartDjTransitionStyle.FILTER_SWEEP -> SmartDjTransitionStyle.BLEND
+                else -> SmartDjTransitionStyle.FILTER_SWEEP
+            }
+        if (farApart) reasons += SmartDjMixReason.TEMPO_FAR
+
+        val fadeMs =
+            when (style) {
+                SmartDjTransitionStyle.BLEND -> {
+                    // As many whole 8-beat bars of the incoming intro as fit, 16 to 32 beats.
+                    val introBeats = ((introMs / beatMs) / 8).toInt() * 8
+                    (introBeats.coerceIn(16, 32) * beatMs).roundToLong()
+                }
+
+                SmartDjTransitionStyle.FILTER_SWEEP -> {
+                    (16 * beatMs).roundToLong()
+                }
+
+                SmartDjTransitionStyle.ECHO_OUT -> {
+                    (8 * beatMs).roundToLong()
+                }
+
+                SmartDjTransitionStyle.VINYL_STOP -> {
+                    VINYL_STOP_MS
+                }
+
+                SmartDjTransitionStyle.CUT -> {
+                    CUT_MS
+                }
+            }.coerceIn(minFadeMs(style), MAX_FADE_MS)
+
+        // The fade starts on the phrase boundary at or before the outro, and must end before the trailing silence.
+        val phraseBeats = if (outgoing.durationMs > 150_000L) 32 else 16
+        val latestStart = (outgoing.lastAudioMs - fadeMs).coerceAtLeast(0L)
+        // A long, DJ-friendly outro carries the whole fade; otherwise the fade takes the last loud phrase.
+        val snapMode = if (outroMs >= fadeMs) SmartDjSongMap.SnapMode.NEAREST else SmartDjSongMap.SnapMode.FLOOR
+        var mixOut = outgoing.snap(outgoing.outroStartMs, phraseBeats, snapMode)
+        if (mixOut > latestStart || mixOut < outgoing.durationMs * 2 / 5) {
+            mixOut = outgoing.snap(latestStart, 1, SmartDjSongMap.SnapMode.FLOOR).coerceAtMost(latestStart)
+        } else if (outgoing.hasGrid) {
+            reasons += SmartDjMixReason.PHRASE_ALIGNED
+        }
+        if (outgoing.durationMs - outgoing.lastAudioMs >= 2_000L || incoming.firstAudioMs >= 1_000L) {
+            reasons += SmartDjMixReason.SKIPS_SILENCE
+        }
+
+        val tempo = if (mode == SmartDjMixMode.BEATMATCH) match?.first else null
+        // Incoming media time that passes during the fade, at the matched tempo.
+        val incomingFadeMs = (fadeMs * (tempo ?: 1.0)).roundToLong()
+        val cueIn =
+            when (style) {
+                SmartDjTransitionStyle.BLEND -> {
+                    if (introMs >= incomingFadeMs / 2) reasons += SmartDjMixReason.INTRO_OVER_OUTRO
+                    maxOf(incoming.firstAudioMs, incoming.introEndMs - incomingFadeMs)
+                }
+
+                SmartDjTransitionStyle.CUT -> {
+                    val drop = incoming.dropMs
+                    if (drop != null) {
+                        reasons += SmartDjMixReason.DROP_ON_CUT
+                        (drop - incomingFadeMs / 2).coerceAtLeast(0L)
+                    } else {
+                        incoming.firstAudioMs
+                    }
+                }
+
+                SmartDjTransitionStyle.VINYL_STOP -> {
+                    val impact = incoming.dropMs ?: incoming.introEndMs
+                    maxOf(incoming.firstAudioMs, impact - incomingFadeMs / 2)
+                }
+
+                SmartDjTransitionStyle.ECHO_OUT -> {
+                    maxOf(incoming.firstAudioMs, incoming.introEndMs - incomingFadeMs / 2)
+                }
+
+                SmartDjTransitionStyle.FILTER_SWEEP -> {
+                    incoming.firstAudioMs
+                }
+            }.let { incoming.snap(it, 1) }.coerceIn(0L, (incoming.durationMs - fadeMs).coerceAtLeast(0L))
+        if (tempo != null) reasons += SmartDjMixReason.TEMPO_MATCHED
+        return SmartDjMixPlan(
+            style = style,
+            mixOutMs = mixOut,
+            fadeMs = fadeMs,
+            cueInMs = cueIn,
+            tempo = tempo,
+            matchedIncomingBpm = match?.second,
+            reasons = reasons.distinct(),
+        )
     }
 
     /**

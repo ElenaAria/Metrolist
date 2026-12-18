@@ -36,6 +36,26 @@ Beatmatch mode starts the incoming song 8 seconds early at zero volume so its de
 
 Mix style is chosen on the Smart DJ screen, and from the player menu while a session runs.
 
+## Whole-song maps
+
+While a session runs, `SmartDjSongMapper` maps the audible song and the prepared next song as a whole. It completes the song's capture in `DirectPlaybackCache`, copies it to a temporary file, decodes it with `MediaExtractor` and `MediaCodec` and feeds `SmartDjSongAnalyzer`. The map holds the tempo, one beat grid fitted over the whole song, the end of the leading silence, where the song first and last reaches its typical loudness (intro end and outro start, within 4 dB of the median second), the start of the trailing silence and the strongest early rise of at least 5 dB as the drop. The last 24 maps stay in memory. Songs that are not captured completely, such as some SABR streams, keep the live analysis.
+
+On a synthetic 193-second song the map took 57 ms on the build machine and found the tempo within 0.3 %, the structure within 1 to 2 seconds and the grid within 8 ms. Decoding time on phones has not been measured.
+
+When both songs are mapped, `SmartDjPlanner.bestTransition` replaces the time-based planning:
+
+- The fade starts on a 32-beat phrase boundary (16 for songs under 2.5 minutes). A long outro that fits the fade carries it; otherwise the fade takes the last loud phrase before the outro. It always ends before the trailing silence.
+- A blend lays the incoming intro over the outgoing outro: it lasts as many whole 8-beat bars of the intro as fit, 16 to 32 beats, and the incoming song enters so that its intro ends as the fade ends.
+- A cut enters the incoming song so that the switch lands on its drop. A vinyl stop and an echo-out bring the incoming song in close to its intro end or drop.
+- Far-apart tempos choose echo-out or a vinyl stop, about a quarter of transitions into a song with a drop become cuts, and a long intro chooses a blend.
+- In Beatmatch mode the incoming tempo is matched from the two grids. After a 1-second muted preroll at the cue point, the phase error between the grids sets the nudge, with no live analysis needed.
+
+The live panel shows the suggested style, the out and in points, the length, both tempos and the reasons. Picking a style plans the transition again with that style. **Mix now** uses the suggested plan.
+
+## Starting a session
+
+The Smart DJ screen has a song search. Picking a result starts a session with recommendations that follow that song, as **Start from this song** does for the song that is playing.
+
 ## Transition styles
 
 Each transition has a style. `SmartDjPlanner.chooseStyle` picks one from the tempos of the two songs, using a tempo learned earlier for the incoming song when there is one, and makes styles used in the last transitions less likely. The user can pick the style of the next transition on the live panel instead.

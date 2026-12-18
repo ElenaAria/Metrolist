@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -25,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -32,17 +35,20 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,6 +57,7 @@ import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.back
 import com.metrolist.shared.generated.resources.smart_dj
 import com.metrolist.shared.generated.resources.smart_dj_active
+import com.metrolist.shared.generated.resources.smart_dj_analyzing
 import com.metrolist.shared.generated.resources.smart_dj_choices
 import com.metrolist.shared.generated.resources.smart_dj_choices_hint
 import com.metrolist.shared.generated.resources.smart_dj_crossfader
@@ -73,6 +80,15 @@ import com.metrolist.shared.generated.resources.smart_dj_mode_smart_desc
 import com.metrolist.shared.generated.resources.smart_dj_next_mix_in
 import com.metrolist.shared.generated.resources.smart_dj_next_style
 import com.metrolist.shared.generated.resources.smart_dj_no_song
+import com.metrolist.shared.generated.resources.smart_dj_reason_drop
+import com.metrolist.shared.generated.resources.smart_dj_reason_far
+import com.metrolist.shared.generated.resources.smart_dj_reason_intro
+import com.metrolist.shared.generated.resources.smart_dj_reason_phrase
+import com.metrolist.shared.generated.resources.smart_dj_reason_silence
+import com.metrolist.shared.generated.resources.smart_dj_reason_tempo
+import com.metrolist.shared.generated.resources.smart_dj_search
+import com.metrolist.shared.generated.resources.smart_dj_search_failed
+import com.metrolist.shared.generated.resources.smart_dj_search_hint
 import com.metrolist.shared.generated.resources.smart_dj_start
 import com.metrolist.shared.generated.resources.smart_dj_start_choices
 import com.metrolist.shared.generated.resources.smart_dj_start_choices_desc
@@ -87,17 +103,30 @@ import com.metrolist.shared.generated.resources.smart_dj_style_cut
 import com.metrolist.shared.generated.resources.smart_dj_style_echo
 import com.metrolist.shared.generated.resources.smart_dj_style_filter
 import com.metrolist.shared.generated.resources.smart_dj_style_vinyl
+import com.metrolist.shared.generated.resources.smart_dj_suggested_detail
+import com.metrolist.shared.generated.resources.smart_dj_suggested_mix
 import com.metrolist.shared.generated.resources.smart_dj_tempo
 import com.metrolist.shared.generated.resources.smart_dj_tempo_matched
+import com.metrolist.shared.generated.resources.smart_dj_tempo_pair
+import com.metrolist.shared.model.SearchFilter
+import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.MusicQueueState
+import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjDeckLive
+import com.metrolist.shared.smartdj.SmartDjLive
 import com.metrolist.shared.smartdj.SmartDjMixMode
+import com.metrolist.shared.smartdj.SmartDjMixPlan
+import com.metrolist.shared.smartdj.SmartDjMixReason
 import com.metrolist.shared.smartdj.SmartDjPlanner
 import com.metrolist.shared.smartdj.SmartDjSource
 import com.metrolist.shared.smartdj.SmartDjTransitionStyle
+import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -228,6 +257,12 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
                 item(key = "start") {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(Res.string.smart_dj_start), style = MaterialTheme.typography.titleMedium)
+                        if (playerConnection != null) {
+                            SmartDjSeedSearch { seed ->
+                                SmartDj.start(SmartDjSource.RECOMMENDATIONS, seed)
+                                playerConnection.startRadio(seed)
+                            }
+                        }
                         if (song == null || playerConnection == null) {
                             Text(stringResource(Res.string.smart_dj_no_song), style = MaterialTheme.typography.bodyMedium)
                         } else {
@@ -419,6 +454,16 @@ private fun SmartDjLivePanel() {
                     else -> null
                 }
             if (status != null) Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            val plan = live.plan
+            if (plan != null && !mixing) {
+                SmartDjPlanCard(plan, live)
+            } else if (live.analyzing && !mixing) {
+                Text(
+                    stringResource(Res.string.smart_dj_analyzing),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stringResource(Res.string.smart_dj_crossfader), style = MaterialTheme.typography.labelLarge)
@@ -582,3 +627,144 @@ private fun formatSmartDjTime(ms: Long): String {
 }
 
 private const val SMART_DJ_FILTER_DETENT = 0.06f
+
+/** The mapped transition Smart DJ suggests next, with the reasons behind it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SmartDjPlanCard(
+    plan: SmartDjMixPlan,
+    live: SmartDjLive,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                stringResource(Res.string.smart_dj_suggested_mix, smartDjStyleName(plan.style)),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                stringResource(
+                    Res.string.smart_dj_suggested_detail,
+                    formatSmartDjTime(plan.mixOutMs),
+                    formatSmartDjTime(plan.cueInMs),
+                    formatSmartDjSeconds(plan.fadeMs),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            val outgoingBpm = live.current?.bpm
+            val incomingBpm = live.next?.bpm
+            if (outgoingBpm != null && incomingBpm != null) {
+                Text(
+                    stringResource(Res.string.smart_dj_tempo_pair, outgoingBpm.roundToInt(), incomingBpm.roundToInt()),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (plan.reasons.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    plan.reasons.forEach { reason ->
+                        Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surface) {
+                            Text(
+                                smartDjReasonName(reason),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun smartDjReasonName(reason: SmartDjMixReason): String =
+    stringResource(
+        when (reason) {
+            SmartDjMixReason.INTRO_OVER_OUTRO -> Res.string.smart_dj_reason_intro
+            SmartDjMixReason.DROP_ON_CUT -> Res.string.smart_dj_reason_drop
+            SmartDjMixReason.TEMPO_MATCHED -> Res.string.smart_dj_reason_tempo
+            SmartDjMixReason.TEMPO_FAR -> Res.string.smart_dj_reason_far
+            SmartDjMixReason.SKIPS_SILENCE -> Res.string.smart_dj_reason_silence
+            SmartDjMixReason.PHRASE_ALIGNED -> Res.string.smart_dj_reason_phrase
+        },
+    )
+
+private fun formatSmartDjSeconds(ms: Long): String = "${(ms + 500) / 1_000} s"
+
+/** Song search for the song a Smart DJ session starts from. */
+@Composable
+private fun SmartDjSeedSearch(onPick: (SongItem) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<SongItem>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+
+    fun search() {
+        val submitted = query.trim()
+        if (submitted.isEmpty()) return
+        searchJob?.cancel()
+        searchJob =
+            scope.launch {
+                searching = true
+                failed = false
+                try {
+                    results =
+                        GlobalYouTubeRepository.instance
+                            .searchFiltered(submitted, SearchFilter.SONG, recordSearchHistory = !Settings.shared.pauseSearchHistory)
+                            .items
+                            .filterIsInstance<SongItem>()
+                            .take(SMART_DJ_SEARCH_RESULTS)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    failed = true
+                } finally {
+                    searching = false
+                }
+            }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text(stringResource(Res.string.smart_dj_search_hint)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { search() }),
+            trailingIcon = {
+                TextButton(onClick = ::search, enabled = !searching) { Text(stringResource(Res.string.smart_dj_search)) }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (searching) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (failed) Text(stringResource(Res.string.smart_dj_search_failed), color = MaterialTheme.colorScheme.error)
+        results.forEach { result ->
+            Surface(
+                onClick = { onPick(result) },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(result.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        result.artists.joinToString { it.name },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private const val SMART_DJ_SEARCH_RESULTS = 8
