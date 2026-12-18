@@ -86,6 +86,9 @@ import com.metrolist.shared.generated.resources.remove_download
 import com.metrolist.shared.generated.resources.removed_dislike
 import com.metrolist.shared.generated.resources.removed_download
 import com.metrolist.shared.generated.resources.sleep_timer
+import com.metrolist.shared.generated.resources.smart_dj_mix_mode
+import com.metrolist.shared.generated.resources.smart_dj_mode_beatmatch
+import com.metrolist.shared.generated.resources.smart_dj_mode_smart
 import com.metrolist.shared.generated.resources.song_details
 import com.metrolist.shared.generated.resources.suggested_to_host
 import com.metrolist.shared.generated.resources.system_equalizer_unavailable
@@ -100,6 +103,8 @@ import com.metrolist.shared.settings.MusicVideoQuality
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.settings.targetHeight
+import com.metrolist.shared.smartdj.SmartDj
+import com.metrolist.shared.smartdj.SmartDjMixMode
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.LocalPlayerAppColorScheme
@@ -114,6 +119,7 @@ import com.metrolist.shared.ui.components.rememberModalSheetState
 import com.metrolist.shared.ui.equalizer.EqualizerDialog
 import com.metrolist.shared.ui.equalizer.MetroEqSheet
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
 import com.metrolist.shared.ui.menu.ExpressiveMediaMenuHeader
 import com.metrolist.shared.ui.menu.albumNavigationMenuAction
 import com.metrolist.shared.ui.menu.artistLinksText
@@ -156,6 +162,8 @@ fun PlayerMenu(
     onShowSongDetails: () -> Unit = onDismiss,
     extraActions: List<PlayerMenuAction> = emptyList(),
 ) {
+    val smartDjState by SmartDj.state.collectAsState()
+    var smartDjMixMode by remember { mutableStateOf(SmartDj.mixMode) }
     val appColorScheme = LocalPlayerAppColorScheme.current ?: MaterialTheme.colorScheme
     val suggestedToHostText = stringResource(Res.string.suggested_to_host)
 
@@ -569,6 +577,40 @@ fun PlayerMenu(
                                                     onClick = {
                                                         onDismiss()
                                                         onNavigateToListenTogether()
+                                                    },
+                                                ),
+                                            ),
+                                    )
+                                }
+                            }
+
+                            if (smartDjState.active) {
+                                item {
+                                    PlayerMenuActionGroup(
+                                        actions =
+                                            listOf(
+                                                PlayerMenuAction(
+                                                    icon = MetrolistIconsOutlined.AutoAwesome,
+                                                    title = stringResource(Res.string.smart_dj_mix_mode),
+                                                    description =
+                                                        stringResource(
+                                                            if (smartDjMixMode == SmartDjMixMode.SMART) {
+                                                                Res.string.smart_dj_mode_smart
+                                                            } else {
+                                                                Res.string.smart_dj_mode_beatmatch
+                                                            },
+                                                        ),
+                                                    onClick = {
+                                                        val next =
+                                                            if (smartDjMixMode ==
+                                                                SmartDjMixMode.SMART
+                                                            ) {
+                                                                SmartDjMixMode.BEATMATCH
+                                                            } else {
+                                                                SmartDjMixMode.SMART
+                                                            }
+                                                        SmartDj.mixMode = next
+                                                        smartDjMixMode = next
                                                     },
                                                 ),
                                             ),
