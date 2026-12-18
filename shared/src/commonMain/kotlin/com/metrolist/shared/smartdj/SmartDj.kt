@@ -14,10 +14,14 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.concurrent.Volatile
 
 data class SmartDjState(
     val active: Boolean = false,
@@ -28,7 +32,98 @@ data class SmartDjState(
     val lastTempoMatched: Boolean = false,
 )
 
+/** What the live DJ panel shows for one deck. */
+data class SmartDjDeckLive(
+    val title: String,
+    val artists: String,
+    val bpm: Double?,
+    /** 0 on a beat, rising to 1 just before the next one; null without a beat grid. */
+    val beatPhase: Float?,
+    val positionMs: Long,
+    val durationMs: Long,
+    /** Loudness of the last seconds against the song's average, 0..1. */
+    val energy: Float,
+    val tempoFactor: Float = 1f,
+)
+
+/** Live state of the decks and the crossfader, published while a session runs. */
+data class SmartDjLive(
+    val current: SmartDjDeckLive? = null,
+    val next: SmartDjDeckLive? = null,
+    val crossfader: Float = 0f,
+    val style: SmartDjTransitionStyle? = null,
+    val nextMixInMs: Long? = null,
+    val canMixNow: Boolean = false,
+    val manualCrossfader: Boolean = false,
+)
+
+sealed interface SmartDjCommand {
+    data object MixNow : SmartDjCommand
+
+    /** Moves the crossfader to [position] in 0..1; outside a transition this starts one. */
+    data class Crossfader(
+        val position: Float,
+    ) : SmartDjCommand
+
+    /** Hands the crossfader back to Smart DJ, which finishes the transition at its own pace. */
+    data object ReleaseCrossfader : SmartDjCommand
+}
+
 object SmartDj {
+    private val mutableLive = MutableStateFlow(SmartDjLive())
+    val live: StateFlow<SmartDjLive> = mutableLive.asStateFlow()
+
+    private val mutableCommands = MutableSharedFlow<SmartDjCommand>(extraBufferCapacity = 32)
+    val commands: SharedFlow<SmartDjCommand> = mutableCommands.asSharedFlow()
+
+    private val mutableNextStyle = MutableStateFlow<SmartDjTransitionStyle?>(null)
+
+    /** The style the user picked for the next transition, or null to let Smart DJ choose. */
+    val nextStyle: StateFlow<SmartDjTransitionStyle?> = mutableNextStyle.asStateFlow()
+
+    /** Performance filter, -1 (low-pass) .. 1 (high-pass); read by the decks on the audio thread. */
+    @Volatile
+    var userFilter: Float = 0f
+        set(value) {
+            field = value.coerceIn(-1f, 1f)
+        }
+
+    /** Performance echo, held by the user; read by the decks on the audio thread. */
+    @Volatile
+    var userEcho: Boolean = false
+
+    private val recentStyleLog = ArrayDeque<SmartDjTransitionStyle>()
+
+    val recentStyles: List<SmartDjTransitionStyle> get() = recentStyleLog.toList()
+
+    fun chooseNextStyle(style: SmartDjTransitionStyle?) {
+        mutableNextStyle.value = style
+    }
+
+    /** Consumes the user's pick for the transition that is starting. */
+    fun takeNextStyle(): SmartDjTransitionStyle? = mutableNextStyle.value.also { mutableNextStyle.value = null }
+
+    fun recordStyle(style: SmartDjTransitionStyle) {
+        recentStyleLog.addLast(style)
+        while (recentStyleLog.size > 6) recentStyleLog.removeFirst()
+    }
+
+    fun mixNow() {
+        mutableCommands.tryEmit(SmartDjCommand.MixNow)
+    }
+
+    fun moveCrossfader(position: Float) {
+        mutableCommands.tryEmit(SmartDjCommand.Crossfader(position.coerceIn(0f, 1f)))
+    }
+
+    fun releaseCrossfader() {
+        mutableCommands.tryEmit(SmartDjCommand.ReleaseCrossfader)
+    }
+
+    fun publishLive(live: SmartDjLive) {
+        mutableLive.value = live
+    }
+
     private val mutableState = MutableStateFlow(SmartDjState())
     val state: StateFlow<SmartDjState> = mutableState.asStateFlow()
 
@@ -60,6 +155,11 @@ object SmartDj {
     fun stop() {
         mutableState.value = SmartDjState()
         activeSnapshot = false
+        userFilter = 0f
+        userEcho = false
+        mutableNextStyle.value = null
+        recentStyleLog.clear()
+        mutableLive.value = SmartDjLive()
     }
 
     fun reportTransition(

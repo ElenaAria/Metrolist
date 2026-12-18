@@ -1,8 +1,11 @@
 package com.metrolist.android.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,14 +19,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -35,7 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metrolist.android.playback.LocalPlayerConnection
@@ -45,14 +53,25 @@ import com.metrolist.shared.generated.resources.smart_dj
 import com.metrolist.shared.generated.resources.smart_dj_active
 import com.metrolist.shared.generated.resources.smart_dj_choices
 import com.metrolist.shared.generated.resources.smart_dj_choices_hint
+import com.metrolist.shared.generated.resources.smart_dj_crossfader
+import com.metrolist.shared.generated.resources.smart_dj_deck_next
+import com.metrolist.shared.generated.resources.smart_dj_deck_now
 import com.metrolist.shared.generated.resources.smart_dj_description
+import com.metrolist.shared.generated.resources.smart_dj_echo
+import com.metrolist.shared.generated.resources.smart_dj_filter
+import com.metrolist.shared.generated.resources.smart_dj_filter_hint
 import com.metrolist.shared.generated.resources.smart_dj_home_subtitle
+import com.metrolist.shared.generated.resources.smart_dj_live
 import com.metrolist.shared.generated.resources.smart_dj_mix_mode
+import com.metrolist.shared.generated.resources.smart_dj_mix_now
 import com.metrolist.shared.generated.resources.smart_dj_mixing
+import com.metrolist.shared.generated.resources.smart_dj_mixing_style
 import com.metrolist.shared.generated.resources.smart_dj_mode_beatmatch
 import com.metrolist.shared.generated.resources.smart_dj_mode_beatmatch_desc
 import com.metrolist.shared.generated.resources.smart_dj_mode_smart
 import com.metrolist.shared.generated.resources.smart_dj_mode_smart_desc
+import com.metrolist.shared.generated.resources.smart_dj_next_mix_in
+import com.metrolist.shared.generated.resources.smart_dj_next_style
 import com.metrolist.shared.generated.resources.smart_dj_no_song
 import com.metrolist.shared.generated.resources.smart_dj_start
 import com.metrolist.shared.generated.resources.smart_dj_start_choices
@@ -62,16 +81,25 @@ import com.metrolist.shared.generated.resources.smart_dj_start_queue_desc
 import com.metrolist.shared.generated.resources.smart_dj_start_recommendations
 import com.metrolist.shared.generated.resources.smart_dj_start_recommendations_desc
 import com.metrolist.shared.generated.resources.smart_dj_stop
+import com.metrolist.shared.generated.resources.smart_dj_style_auto
+import com.metrolist.shared.generated.resources.smart_dj_style_blend
+import com.metrolist.shared.generated.resources.smart_dj_style_cut
+import com.metrolist.shared.generated.resources.smart_dj_style_echo
+import com.metrolist.shared.generated.resources.smart_dj_style_filter
+import com.metrolist.shared.generated.resources.smart_dj_style_vinyl
 import com.metrolist.shared.generated.resources.smart_dj_tempo
 import com.metrolist.shared.generated.resources.smart_dj_tempo_matched
 import com.metrolist.shared.playback.MusicQueueState
 import com.metrolist.shared.smartdj.SmartDj
+import com.metrolist.shared.smartdj.SmartDjDeckLive
 import com.metrolist.shared.smartdj.SmartDjMixMode
 import com.metrolist.shared.smartdj.SmartDjPlanner
 import com.metrolist.shared.smartdj.SmartDjSource
+import com.metrolist.shared.smartdj.SmartDjTransitionStyle
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val SMART_DJ_CHOICE_COUNT = 3
@@ -146,6 +174,10 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
                         }
                     }
                 }
+            }
+
+            if (djState.active) {
+                item(key = "live") { SmartDjLivePanel() }
             }
 
             item(key = "mode") {
@@ -347,3 +379,206 @@ fun SmartDjHomeCard(onClick: () -> Unit) {
         }
     }
 }
+
+/** Live decks, crossfader and performance controls, shown while a Smart DJ session runs. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SmartDjLivePanel() {
+    val live by SmartDj.live.collectAsState()
+    val nextStyle by SmartDj.nextStyle.collectAsState()
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var filter by remember { mutableStateOf(SmartDj.userFilter) }
+    val mixing = (live.style != null && live.crossfader > 0f) || live.manualCrossfader
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(stringResource(Res.string.smart_dj_live), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SmartDjDeckCard(
+                    label = stringResource(Res.string.smart_dj_deck_now),
+                    deck = live.current,
+                    highlighted = live.crossfader < 0.5f,
+                    modifier = Modifier.weight(1f),
+                )
+                SmartDjDeckCard(
+                    label = stringResource(Res.string.smart_dj_deck_next),
+                    deck = live.next,
+                    highlighted = live.crossfader >= 0.5f,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            val liveStyle = live.style
+            val nextMixInMs = live.nextMixInMs
+            val status =
+                when {
+                    mixing && liveStyle != null -> stringResource(Res.string.smart_dj_mixing_style, smartDjStyleName(liveStyle))
+                    nextMixInMs != null -> stringResource(Res.string.smart_dj_next_mix_in, formatSmartDjTime(nextMixInMs))
+                    else -> null
+                }
+            if (status != null) Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(Res.string.smart_dj_crossfader), style = MaterialTheme.typography.labelLarge)
+                Slider(
+                    value = dragging ?: live.crossfader,
+                    onValueChange = {
+                        dragging = it
+                        SmartDj.moveCrossfader(it)
+                    },
+                    onValueChangeFinished = {
+                        dragging = null
+                        SmartDj.releaseCrossfader()
+                    },
+                    enabled = live.canMixNow || mixing,
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = SmartDj::mixNow, enabled = live.canMixNow, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(Res.string.smart_dj_mix_now))
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier =
+                        Modifier.weight(1f).pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    SmartDj.userEcho = true
+                                    try {
+                                        tryAwaitRelease()
+                                    } finally {
+                                        SmartDj.userEcho = false
+                                    }
+                                },
+                            )
+                        },
+                ) {
+                    Text(
+                        stringResource(Res.string.smart_dj_echo),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(Res.string.smart_dj_filter), style = MaterialTheme.typography.labelLarge)
+                Slider(
+                    value = filter,
+                    onValueChange = {
+                        filter = it
+                        SmartDj.userFilter = it
+                    },
+                    onValueChangeFinished = {
+                        // The centre detent turns the filter off.
+                        if (abs(filter) < SMART_DJ_FILTER_DETENT) {
+                            filter = 0f
+                            SmartDj.userFilter = 0f
+                        }
+                    },
+                    valueRange = -1f..1f,
+                )
+                Text(
+                    stringResource(Res.string.smart_dj_filter_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(Res.string.smart_dj_next_style), style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(
+                        selected = nextStyle == null,
+                        onClick = { SmartDj.chooseNextStyle(null) },
+                        label = { Text(stringResource(Res.string.smart_dj_style_auto)) },
+                    )
+                    SmartDjTransitionStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = nextStyle == style,
+                            onClick = { SmartDj.chooseNextStyle(style) },
+                            label = { Text(smartDjStyleName(style)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartDjDeckCard(
+    label: String,
+    deck: SmartDjDeckLive?,
+    highlighted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val beatAlpha = deck?.beatPhase?.let { 1f - it } ?: 0f
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier,
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                // Pulses on every beat the deck has learned.
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f + 0.85f * beatAlpha * beatAlpha),
+                    modifier = Modifier.size(12.dp),
+                ) {}
+            }
+            Text(
+                deck?.title.orEmpty(),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                deck?.artists.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                deck?.bpm?.let { stringResource(Res.string.smart_dj_tempo, it.roundToInt()) } ?: "–",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            LinearProgressIndicator(progress = { deck?.energy ?: 0f }, modifier = Modifier.fillMaxWidth())
+            if (deck != null && deck.durationMs > 0L) {
+                Text(
+                    "${formatSmartDjTime(deck.positionMs)} / ${formatSmartDjTime(deck.durationMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun smartDjStyleName(style: SmartDjTransitionStyle): String =
+    stringResource(
+        when (style) {
+            SmartDjTransitionStyle.BLEND -> Res.string.smart_dj_style_blend
+            SmartDjTransitionStyle.FILTER_SWEEP -> Res.string.smart_dj_style_filter
+            SmartDjTransitionStyle.ECHO_OUT -> Res.string.smart_dj_style_echo
+            SmartDjTransitionStyle.VINYL_STOP -> Res.string.smart_dj_style_vinyl
+            SmartDjTransitionStyle.CUT -> Res.string.smart_dj_style_cut
+        },
+    )
+
+private fun formatSmartDjTime(ms: Long): String {
+    val totalSeconds = (ms / 1_000L).coerceAtLeast(0L)
+    return "${totalSeconds / 60}:${(totalSeconds % 60).toString().padStart(2, '0')}"
+}
+
+private const val SMART_DJ_FILTER_DETENT = 0.06f

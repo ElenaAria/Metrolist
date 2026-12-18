@@ -7,9 +7,11 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjAnalyzer
+import com.metrolist.shared.smartdj.SmartDjDeckControl
 import com.metrolist.shared.smartdj.SmartDjDeckEffects
 import com.metrolist.shared.smartdj.SmartDjDeckRole
 import com.metrolist.shared.smartdj.SmartDjTrackProfile
+import com.metrolist.shared.smartdj.SmartDjTransitionStyle
 import com.metrolist.shared.smartdj.smartDjSoftClip
 import java.nio.ByteBuffer
 
@@ -35,6 +37,8 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
 
     @Volatile var echoOut = false
 
+    @Volatile var style = SmartDjTransitionStyle.BLEND
+
     @Volatile private var flushPositionUs = 0L
 
     /** The latest analysis, or null while this deck has not heard audio in a Smart DJ session. */
@@ -45,7 +49,9 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         progress: Float,
         bassSwap: Boolean,
         echoOut: Boolean,
+        style: SmartDjTransitionStyle = SmartDjTransitionStyle.BLEND,
     ) {
+        this.style = style
         this.bassSwap = bassSwap
         this.echoOut = echoOut
         this.progress = progress.coerceIn(0f, 1f)
@@ -78,8 +84,13 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         val size = inputBuffer.remaining()
         if (size == 0) return
         val chain = effects
-        val currentRole = role
-        val shaping = chain != null && (currentRole != SmartDjDeckRole.SOLO || !chain.isIdle)
+        val control =
+            if (SmartDj.isActive || role != SmartDjDeckRole.SOLO) {
+                SmartDjDeckControl(role, progress, style, bassSwap, echoOut, SmartDj.userFilter, SmartDj.userEcho)
+            } else {
+                SmartDjDeckControl.Idle
+            }
+        val shaping = chain != null && (control.engaged || !chain.isIdle)
         val analyzing = SmartDj.isActive && analyzer != null
         if (!shaping && !analyzing) {
             pendingInput = inputBuffer
@@ -100,7 +111,7 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         if (work.size < count) work = FloatArray(count)
         for (i in 0 until count) work[i] = samples[i] / 32768f
         val frames = count / channels
-        val touched = chain.process(work, frames, currentRole, progress, bassSwap, echoOut)
+        val touched = chain.process(work, frames, control)
         if (touched) {
             for (i in 0 until count) {
                 samples[i] = (smartDjSoftClip(work[i]) * 32767f).toInt().coerceIn(-32768, 32767).toShort()

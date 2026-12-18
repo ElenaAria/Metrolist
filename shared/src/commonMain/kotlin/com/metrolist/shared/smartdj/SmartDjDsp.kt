@@ -28,6 +28,19 @@ internal data class SmartDjBiquadCoefficients(
     companion object {
         val Identity = SmartDjBiquadCoefficients(1.0, 0.0, 0.0, 0.0, 0.0)
 
+        fun lowPass(
+            sampleRate: Double,
+            frequencyHz: Double,
+            q: Double = 1.0 / sqrt(2.0),
+        ): SmartDjBiquadCoefficients {
+            val w = 2.0 * PI * frequencyHz.coerceIn(10.0, sampleRate * 0.45) / sampleRate
+            val cosW = cos(w)
+            val alpha = sin(w) / (2.0 * q)
+            val b = (1.0 - cosW) / 2.0
+            val a0 = 1.0 + alpha
+            return SmartDjBiquadCoefficients(b / a0, (1.0 - cosW) / a0, b / a0, -2.0 * cosW / a0, (1.0 - alpha) / a0)
+        }
+
         fun highPass(
             sampleRate: Double,
             frequencyHz: Double,
@@ -92,6 +105,7 @@ internal class SmartDjEchoDelay(
         feedback: Float,
         dampCoef: Float,
         wet: Float,
+        feedInput: Boolean = true,
     ) {
         val delay = delayFrames.coerceIn(1, lineFrames - 1)
         var write = writeFrame
@@ -105,7 +119,7 @@ internal class SmartDjEchoDelay(
                 val filtered = damp[c] + dampCoef * (line[readBase + c] - damp[c])
                 damp[c] = filtered
                 val x = buffer[sampleBase + c]
-                line[writeBase + c] = x + feedback * filtered
+                line[writeBase + c] = (if (feedInput) x else 0f) + feedback * filtered
                 buffer[sampleBase + c] = x + wet * feedback * filtered
             }
             write++
@@ -127,17 +141,57 @@ internal class SmartDjEchoDelay(
 
 enum class SmartDjDeckRole { SOLO, OUTGOING, INCOMING }
 
+/** How a transition moves from one song to the next. */
+enum class SmartDjTransitionStyle {
+    /** Long beat-aligned blend with a bass swap. */
+    BLEND,
+
+    /** The outgoing song thins out through a rising high-pass while the incoming one opens from a low-pass. */
+    FILTER_SWEEP,
+
+    /** The outgoing song is cut and leaves a decaying echo while the incoming song enters. */
+    ECHO_OUT,
+
+    /** The outgoing song slows to a stop like a vinyl record, then the incoming song drops in. */
+    VINYL_STOP,
+
+    /** A hard switch to the incoming song on a beat. */
+    CUT,
+}
+
+/** What one deck's effect chain does for the current audio block. */
+data class SmartDjDeckControl(
+    val role: SmartDjDeckRole = SmartDjDeckRole.SOLO,
+    val progress: Float = 0f,
+    val style: SmartDjTransitionStyle = SmartDjTransitionStyle.BLEND,
+    val bassSwap: Boolean = false,
+    val echoOut: Boolean = false,
+    /** Performance filter: -1..0 closes a low-pass, 0..1 raises a high-pass, 0 is off. */
+    val userFilter: Float = 0f,
+    /** Performance echo held by the user. */
+    val userEcho: Boolean = false,
+) {
+    val engaged: Boolean get() = role != SmartDjDeckRole.SOLO || abs(userFilter) >= USER_FILTER_DEADZONE || userEcho
+
+    companion object {
+        const val USER_FILTER_DEADZONE = 0.02f
+        val Idle = SmartDjDeckControl()
+    }
+}
+
 /**
  * Shapes of one transition as functions of progress `p` in 0..1. The bass swap trades the low end in
  * the middle third, with mirrored cutoffs, so the two tracks never stack their bass.
  */
 object SmartDjCurves {
     const val BASS_FLOOR_HZ = 20f
+    const val OPEN_LOW_PASS_HZ = 20_000f
     const val SWAP_HZ = 200f
     private const val SWAP_START = 0.30f
     private const val SWAP_END = 0.70f
     private const val ECHO_START = 0.55f
     private const val ECHO_END = 0.85f
+    private const val HALF_PI = (PI / 2).toFloat()
 
     fun smoothstep(
         edge0: Float,
@@ -148,7 +202,7 @@ object SmartDjCurves {
         return t * t * (3f - 2f * t)
     }
 
-    private fun logSweep(
+    fun logSweep(
         fromHz: Float,
         toHz: Float,
         t: Float,
@@ -170,12 +224,58 @@ object SmartDjCurves {
      * DJ-style volume curves. The incoming track rises to full level by the middle of the fade while the
      * outgoing one holds, then the outgoing track falls away; the bass swap keeps the overlap clean.
      */
-    fun gains(p: Float): Pair<Float, Float> {
+    fun gains(p: Float): Pair<Float, Float> = gains(SmartDjTransitionStyle.BLEND, p)
+
+    /** Player volumes (outgoing, incoming) for [style] at progress [p]. */
+    fun gains(
+        style: SmartDjTransitionStyle,
+        p: Float,
+    ): Pair<Float, Float> {
         if (!p.isFinite() || p <= 0f) return 1f to 0f
         if (p >= 1f) return 0f to 1f
-        val incoming = sin(smoothstep(0f, 0.55f, p) * (PI.toFloat() / 2f))
-        val outgoing = cos(smoothstep(0.45f, 1f, p) * (PI.toFloat() / 2f))
+        val (outgoing, incoming) =
+            when (style) {
+                SmartDjTransitionStyle.BLEND -> {
+                    cos(smoothstep(0.45f, 1f, p) * HALF_PI) to sin(smoothstep(0f, 0.55f, p) * HALF_PI)
+                }
+
+                SmartDjTransitionStyle.FILTER_SWEEP -> {
+                    cos(smoothstep(0.6f, 1f, p) * HALF_PI) to sin(smoothstep(0f, 0.4f, p) * HALF_PI)
+                }
+
+                // The deck gates its own dry signal, so the player stays up for the echo tail.
+                SmartDjTransitionStyle.ECHO_OUT -> {
+                    cos(smoothstep(0.9f, 1f, p) * HALF_PI) to sin(smoothstep(0.3f, 0.55f, p) * HALF_PI)
+                }
+
+                SmartDjTransitionStyle.VINYL_STOP -> {
+                    cos(smoothstep(0.1f, 0.6f, p) * HALF_PI) to sin(smoothstep(0.5f, 0.7f, p) * HALF_PI)
+                }
+
+                SmartDjTransitionStyle.CUT -> {
+                    (1f - smoothstep(0.46f, 0.54f, p)) to smoothstep(0.46f, 0.54f, p)
+                }
+            }
         return outgoing.coerceIn(0f, 1f) to incoming.coerceIn(0f, 1f)
+    }
+
+    /** Outgoing tempo factor of a vinyl stop; pitch follows it like a slowing platter. */
+    fun vinylTempo(p: Float): Float = 1f - 0.85f * smoothstep(0f, 0.6f, p)
+
+    /** Gain of the outgoing deck's dry signal in an echo-out; the echo keeps ringing after it closes. */
+    fun echoOutDryGain(p: Float): Float = 1f - smoothstep(0.25f, 0.42f, p)
+
+    fun echoOutWet(p: Float): Float = 0.6f * smoothstep(0.05f, 0.3f, p)
+
+    /** Performance filter cutoff, or null when [amount] is inside the dead zone. */
+    fun userFilterHz(amount: Float): Pair<Boolean, Float>? {
+        val magnitude = abs(amount).coerceAtMost(1f)
+        if (magnitude < SmartDjDeckControl.USER_FILTER_DEADZONE) return null
+        return if (amount < 0f) {
+            false to logSweep(OPEN_LOW_PASS_HZ, 250f, magnitude)
+        } else {
+            true to logSweep(BASS_FLOOR_HZ, 2_500f, magnitude)
+        }
     }
 }
 
@@ -184,13 +284,17 @@ class SmartDjDeckEffects(
     private val sampleRate: Int,
     private val channels: Int,
 ) {
-    private val highPass = Array(channels) { SmartDjBiquad() }
+    private val transitionFilter = SmartDjTunableFilter(sampleRate, channels)
+    private val incomingLowPass = SmartDjTunableFilter(sampleRate, channels)
+    private val userFilter = SmartDjTunableFilter(sampleRate, channels)
     private val echo = SmartDjEchoDelay(sampleRate, channels)
+    private val userEcho = SmartDjEchoDelay(sampleRate, channels)
     private var dry = FloatArray(0)
     private var amount = 0f
-    private var cutoffHz = SmartDjCurves.BASS_FLOOR_HZ
-    private var filterPrimed = false
     private var echoDirty = false
+    private var userEchoDirty = false
+    private var userEchoTailFrames = 0
+    private var lastTransitionHighPassHz = SmartDjCurves.BASS_FLOOR_HZ
     private val engageStep = 1f / (ENGAGE_SECONDS * sampleRate)
 
     val isIdle: Boolean get() = amount == 0f
@@ -208,42 +312,115 @@ class SmartDjDeckEffects(
         progress: Float,
         bassSwap: Boolean,
         echoOut: Boolean,
+    ): Boolean = process(work, frames, SmartDjDeckControl(role, progress, SmartDjTransitionStyle.BLEND, bassSwap, echoOut))
+
+    /** Returns false when the chunk was left untouched. */
+    fun process(
+        work: FloatArray,
+        frames: Int,
+        control: SmartDjDeckControl,
     ): Boolean {
-        val releasing = role == SmartDjDeckRole.SOLO
+        val releasing = !control.engaged && !userEchoDirty
         if (releasing && amount == 0f) return false
         val samples = frames * channels
         if (dry.size < samples) dry = FloatArray(samples)
         work.copyInto(dry, 0, 0, samples)
+        val p = control.progress
+        val role = control.role
 
-        if (bassSwap) {
-            val wanted =
-                when (role) {
-                    SmartDjDeckRole.OUTGOING -> SmartDjCurves.outgoingHighPassHz(progress)
-                    SmartDjDeckRole.INCOMING -> SmartDjCurves.incomingHighPassHz(progress)
-                    SmartDjDeckRole.SOLO -> cutoffHz
+        // Transition filters.
+        val highPassHz: Float? =
+            when {
+                role == SmartDjDeckRole.SOLO -> {
+                    lastTransitionHighPassHz.takeIf { it > SmartDjCurves.BASS_FLOOR_HZ * 1.05f }
                 }
-            if (!filterPrimed || abs(wanted - cutoffHz) > cutoffHz * RETUNE_THRESHOLD) {
-                val coefficients = SmartDjBiquadCoefficients.highPass(sampleRate.toDouble(), wanted.toDouble())
-                for (filter in highPass) filter.coefficients = coefficients
-                cutoffHz = wanted
-                filterPrimed = true
+
+                control.style == SmartDjTransitionStyle.FILTER_SWEEP && role == SmartDjDeckRole.OUTGOING -> {
+                    SmartDjCurves.logSweep(SmartDjCurves.BASS_FLOOR_HZ, 1_500f, SmartDjCurves.smoothstep(0f, 0.85f, p))
+                }
+
+                control.bassSwap && role == SmartDjDeckRole.OUTGOING -> {
+                    SmartDjCurves.outgoingHighPassHz(p)
+                }
+
+                control.bassSwap && role == SmartDjDeckRole.INCOMING -> {
+                    SmartDjCurves.incomingHighPassHz(p)
+                }
+
+                else -> {
+                    null
+                }
             }
-            for (c in 0 until channels) highPass[c].process(work, offset = c, frames = frames, stride = channels)
+        if (highPassHz != null) {
+            if (role != SmartDjDeckRole.SOLO) lastTransitionHighPassHz = highPassHz
+            transitionFilter.apply(work, frames, highPass = true, highPassHz)
+        } else if (role != SmartDjDeckRole.SOLO) {
+            lastTransitionHighPassHz = SmartDjCurves.BASS_FLOOR_HZ
+        }
+        if (control.style == SmartDjTransitionStyle.FILTER_SWEEP && role == SmartDjDeckRole.INCOMING) {
+            val lowPassHz = SmartDjCurves.logSweep(300f, SmartDjCurves.OPEN_LOW_PASS_HZ, SmartDjCurves.smoothstep(0.1f, 0.9f, p))
+            incomingLowPass.apply(work, frames, highPass = false, lowPassHz)
         }
 
-        if (role == SmartDjDeckRole.OUTGOING && echoOut) {
+        // Transition echo.
+        val echoOutStyle = control.style == SmartDjTransitionStyle.ECHO_OUT && role == SmartDjDeckRole.OUTGOING
+        if (echoOutStyle) {
+            val gate = SmartDjCurves.echoOutDryGain(p)
+            if (gate < 1f) for (i in 0 until samples) work[i] *= gate
+            echo.process(
+                work,
+                frames,
+                ECHO_DELAY_MS * sampleRate / 1000,
+                ECHO_OUT_FEEDBACK,
+                echo.dampingCoefficient(ECHO_DAMPING_HZ),
+                SmartDjCurves.echoOutWet(p),
+            )
+            echoDirty = true
+        } else if (role == SmartDjDeckRole.OUTGOING && control.echoOut) {
             echo.process(
                 buffer = work,
                 frames = frames,
                 delayFrames = ECHO_DELAY_MS * sampleRate / 1000,
                 feedback = ECHO_FEEDBACK,
                 dampCoef = echo.dampingCoefficient(ECHO_DAMPING_HZ),
-                wet = ECHO_WET * SmartDjCurves.echoAmount(progress),
+                wet = ECHO_WET * SmartDjCurves.echoAmount(p),
             )
             echoDirty = true
         } else if (echoDirty) {
             echo.clear()
             echoDirty = false
+        }
+
+        // Performance effects the user plays on top.
+        SmartDjCurves.userFilterHz(control.userFilter)?.let { (highPass, hz) -> userFilter.apply(work, frames, highPass, hz) }
+            ?: userFilter.reset()
+        if (control.userEcho) {
+            userEcho.process(
+                work,
+                frames,
+                ECHO_DELAY_MS * sampleRate / 1000,
+                USER_ECHO_FEEDBACK,
+                userEcho.dampingCoefficient(ECHO_DAMPING_HZ),
+                USER_ECHO_WET,
+            )
+            userEchoDirty = true
+            userEchoTailFrames = USER_ECHO_TAIL_SECONDS * sampleRate
+        } else if (userEchoDirty) {
+            // After release the repeats ring out: the line stops taking new audio and decays on its own.
+            userEcho.process(
+                work,
+                frames,
+                ECHO_DELAY_MS * sampleRate / 1000,
+                USER_ECHO_FEEDBACK,
+                userEcho.dampingCoefficient(ECHO_DAMPING_HZ),
+                USER_ECHO_WET,
+                feedInput = false,
+            )
+            userEchoTailFrames -= frames
+            if (userEchoTailFrames <= 0) {
+                userEcho.clear()
+                userEchoDirty = false
+            }
         }
 
         var diverged = false
@@ -266,19 +443,68 @@ class SmartDjDeckEffects(
     }
 
     private fun clearState() {
-        for (filter in highPass) filter.reset()
+        transitionFilter.reset()
+        incomingLowPass.reset()
+        userFilter.reset()
         echo.clear()
-        filterPrimed = false
+        userEcho.clear()
         echoDirty = false
+        userEchoDirty = false
+        lastTransitionHighPassHz = SmartDjCurves.BASS_FLOOR_HZ
     }
 
     private companion object {
         const val ENGAGE_SECONDS = 0.080f
-        const val RETUNE_THRESHOLD = 0.002f
         const val ECHO_DELAY_MS = 375
         const val ECHO_FEEDBACK = 0.40f
+        const val ECHO_OUT_FEEDBACK = 0.55f
         const val ECHO_DAMPING_HZ = 3500f
         const val ECHO_WET = 0.30f
+        const val USER_ECHO_FEEDBACK = 0.45f
+        const val USER_ECHO_WET = 0.35f
+        const val USER_ECHO_TAIL_SECONDS = 3
+    }
+}
+
+/** A per-channel biquad that retunes only when its cutoff or type really changes. */
+internal class SmartDjTunableFilter(
+    private val sampleRate: Int,
+    private val channels: Int,
+) {
+    private val filters = Array(channels) { SmartDjBiquad() }
+    private var primed = false
+    private var highPass = true
+    private var cutoffHz = 0f
+
+    fun apply(
+        work: FloatArray,
+        frames: Int,
+        highPass: Boolean,
+        hz: Float,
+    ) {
+        if (!primed || highPass != this.highPass || abs(hz - cutoffHz) > cutoffHz * RETUNE_THRESHOLD) {
+            if (primed && highPass != this.highPass) for (filter in filters) filter.reset()
+            val coefficients =
+                if (highPass) {
+                    SmartDjBiquadCoefficients.highPass(sampleRate.toDouble(), hz.toDouble())
+                } else {
+                    SmartDjBiquadCoefficients.lowPass(sampleRate.toDouble(), hz.toDouble())
+                }
+            for (filter in filters) filter.coefficients = coefficients
+            this.highPass = highPass
+            cutoffHz = hz
+            primed = true
+        }
+        for (c in 0 until channels) filters[c].process(work, offset = c, frames = frames, stride = channels)
+    }
+
+    fun reset() {
+        for (filter in filters) filter.reset()
+        primed = false
+    }
+
+    private companion object {
+        const val RETUNE_THRESHOLD = 0.002f
     }
 }
 

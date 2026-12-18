@@ -2003,6 +2003,40 @@
     <string name="smart_dj_choices">Choose what plays next</string>
     <!-- Translators: Hint below the songs Smart DJ offers. -->
     <string name="smart_dj_choices_hint">Tap a song to mix it in next. Otherwise Smart DJ picks the first one.</string>
+    <!-- Translators: Heading of the live Smart DJ panel with two decks. -->
+    <string name="smart_dj_live">Live decks</string>
+    <!-- Translators: Label of the deck that is playing now in Smart DJ. -->
+    <string name="smart_dj_deck_now">Now</string>
+    <!-- Translators: Label of the deck that plays next in Smart DJ. -->
+    <string name="smart_dj_deck_next">Next</string>
+    <!-- Translators: Status while Smart DJ mixes. %1$s is the transition style, such as Echo out. -->
+    <string name="smart_dj_mixing_style">Mixing: %1$s</string>
+    <!-- Translators: Countdown to the next Smart DJ mix. %1$s is a time such as 1:05. -->
+    <string name="smart_dj_next_mix_in">Next mix in %1$s</string>
+    <!-- Translators: Label of the slider that blends the two decks in Smart DJ. -->
+    <string name="smart_dj_crossfader">Crossfader</string>
+    <!-- Translators: Button that starts the next Smart DJ transition right away. -->
+    <string name="smart_dj_mix_now">Mix now</string>
+    <!-- Translators: Button that adds an echo while it is held down. -->
+    <string name="smart_dj_echo">Hold for echo</string>
+    <!-- Translators: Label of the Smart DJ filter slider. -->
+    <string name="smart_dj_filter">Filter</string>
+    <!-- Translators: Hint below the Smart DJ filter slider. -->
+    <string name="smart_dj_filter_hint">Left cuts the highs, right cuts the bass. The middle turns it off.</string>
+    <!-- Translators: Heading for the style of the next Smart DJ transition. -->
+    <string name="smart_dj_next_style">Next transition</string>
+    <!-- Translators: Lets Smart DJ choose the transition style. -->
+    <string name="smart_dj_style_auto">Auto</string>
+    <!-- Translators: Transition style: a long blend of two songs. -->
+    <string name="smart_dj_style_blend">Blend</string>
+    <!-- Translators: Transition style: filters sweep one song out and the next one in. -->
+    <string name="smart_dj_style_filter">Filter sweep</string>
+    <!-- Translators: Transition style: the song is cut and an echo rings out. -->
+    <string name="smart_dj_style_echo">Echo out</string>
+    <!-- Translators: Transition style: the song slows to a stop like a vinyl record. -->
+    <string name="smart_dj_style_vinyl">Vinyl stop</string>
+    <!-- Translators: Transition style: a hard switch to the next song on a beat. -->
+    <string name="smart_dj_style_cut">Cut</string>
     <!-- Translators: Field label for the server that connects paired devices on different networks in the Device Connect. -->
     <string name="device_connect_relay_title">Remote connection server</string>
     <!-- Translators: Input hint for the remote connection server address in the Device Connect. -->

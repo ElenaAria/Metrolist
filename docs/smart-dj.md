@@ -36,6 +36,32 @@ Beatmatch mode starts the incoming song 8 seconds early at zero volume so its de
 
 Mix style is chosen on the Smart DJ screen, and from the player menu while a session runs.
 
+## Transition styles
+
+Each transition has a style. `SmartDjPlanner.chooseStyle` picks one from the tempos of the two songs, using a tempo learned earlier for the incoming song when there is one, and makes styles used in the last transitions less likely. The user can pick the style of the next transition on the live panel instead.
+
+| Style | Length | What it does |
+| --- | --- | --- |
+| Blend | 16 or 32 beats | The DJ fade with bass swap and echo-out described above |
+| Filter sweep | 16 beats, 3 to 12 s | A high-pass rises to 1.5 kHz on the outgoing song while a low-pass opens from 300 Hz on the incoming one |
+| Echo out | 8 beats, 3 to 8 s | The outgoing deck closes its dry signal and leaves a damped echo with 0.55 feedback; the player stays up so the repeats ring out |
+| Vinyl stop | 2.5 s | The outgoing song slows to 15 % with its pitch falling, like a platter stopping, then the incoming song drops in |
+| Cut | 0.8 s | After a 1.5 s muted preroll, the switch lands on a beat of the outgoing song |
+
+Matching tempos favour blends and sweeps; tempos more than 8 % apart favour echo-out and vinyl stops, which hide the change. Beatmatching applies to blends and filter sweeps in Beatmatch mode.
+
+## Live panel
+
+While a session runs, the Smart DJ screen shows both decks with title, tempo, a light that pulses on each learned beat, a loudness meter and the position. Below them:
+
+- A countdown to the next mix, or the style of the mix in progress.
+- The crossfader follows the mix. Dragging it takes over: outside a mix it starts a blend at once, and inside one it sets the position. Letting go hands the fade back to Smart DJ, which continues from that point. Reaching the end finishes the transition.
+- **Mix now** starts the next transition in its planned style.
+- **Hold for echo** adds an echo while it is held; the repeats ring out for up to three seconds after release.
+- The filter slider closes a low-pass to the left and raises a high-pass to the right. Releasing it near the middle turns it off.
+
+The decks apply the filter and the echo to every player, so they keep working through a transition.
+
 ## Verification
 
-The analyzer, planner and deck effects were checked on synthetic audio outside the app. Listening tests on devices, and measurements on real songs, are still needed for tempo detection, outro timing, phase alignment, the echo level and CPU use.
+The analyzer, planner and deck effects were checked on synthetic audio outside the app. The transition styles and performance effects were checked the same way: filter cutoffs, the echo-out tail, volume curves, style choice and timing. Listening tests on devices, and measurements on real songs, are still needed for tempo detection, outro timing, phase alignment, the echo levels, the vinyl stop sound and CPU use.

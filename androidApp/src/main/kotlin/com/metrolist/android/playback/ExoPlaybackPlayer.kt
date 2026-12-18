@@ -137,6 +137,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val PREPARATION_TIMEOUT_MS = 15_000L
 private const val SMART_DJ_MIN_TEMPO = 0.9f
+private const val SMART_DJ_VINYL_MIN_TEMPO = 0.1f
 private const val SMART_DJ_MAX_TEMPO = 1.1f
 private const val RELEASE_STATS_TIMEOUT_MS = 2_000L
 private const val MUSIC_VIDEO_TAG = "MusicVideo"
@@ -400,6 +401,8 @@ class ExoPlaybackPlayer(
     @Volatile private var smartDjCurrentTempo = 1f
 
     @Volatile private var smartDjNextTempo = 1f
+
+    @Volatile private var smartDjCurrentPitchFollows = false
     private val audioTrackConfigurations = WeakHashMap<ExoPlayer, AudioTrackConfig>()
     private val playerInstanceIds = WeakHashMap<Player, Long>()
     private val pendingVolumeLogs = mutableMapOf<Player, Job>()
@@ -2163,9 +2166,12 @@ class ExoPlaybackPlayer(
     override fun setSmartDjTempo(
         current: Float,
         next: Float,
+        currentPitchFollows: Boolean,
     ) {
         synchronized(tempoPitchLock) {
-            smartDjCurrentTempo = current.coerceIn(SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
+            smartDjCurrentPitchFollows = currentPitchFollows
+            smartDjCurrentTempo =
+                current.coerceIn(if (currentPitchFollows) SMART_DJ_VINYL_MIN_TEMPO else SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
             smartDjNextTempo = next.coerceIn(SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
             val parameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
             setPlaybackParameters(exo, parameters)
@@ -2183,8 +2189,9 @@ class ExoPlaybackPlayer(
                 player === nextPlayer -> smartDjNextTempo
                 else -> 1f
             }
-        // Beatmatching changes tempo only; Sonic keeps the pitch the user chose.
-        val parameters = if (tempo == 1f) requested else PlaybackParameters(requested.speed * tempo, requested.pitch)
+        // Beatmatching changes tempo only and Sonic keeps the user's pitch; a vinyl stop bends both.
+        val pitch = if (player === exo && smartDjCurrentPitchFollows) requested.pitch * tempo else requested.pitch
+        val parameters = if (tempo == 1f) requested else PlaybackParameters(requested.speed * tempo, pitch)
         if (parameters.speed == 1f && parameters.pitch == 1f) {
             player.playbackParameters = parameters
             updateOffloadPreferences(player, parameters)
@@ -2538,6 +2545,7 @@ class ExoPlaybackPlayer(
         exo = candidate
         smartDjCurrentTempo = smartDjNextTempo
         smartDjNextTempo = 1f
+        smartDjCurrentPitchFollows = false
         candidate.repeatMode = if (repeatOneEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         sharedAudioSessionId = candidate.audioSessionId
         if (!usesPlaylist) offloadSleepStallTracker.reset()

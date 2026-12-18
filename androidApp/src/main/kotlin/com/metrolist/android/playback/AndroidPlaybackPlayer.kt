@@ -129,10 +129,14 @@ interface AndroidPlaybackPlayer {
     /** Smart DJ deck in the preloaded next player's PCM chain. */
     val nextSmartDjDeck: SmartDjDeckAudioProcessor?
 
-    /** Smart DJ tempo factors on top of the user's speed for the audible and the next player; 1 is neutral. */
+    /**
+     * Smart DJ tempo factors on top of the user's speed for the audible and the next player; 1 is neutral.
+     * With [currentPitchFollows], the audible player's pitch follows its tempo like a slowing record.
+     */
     fun setSmartDjTempo(
         current: Float,
         next: Float,
+        currentPitchFollows: Boolean = false,
     )
 
     fun setTempoPitch(
