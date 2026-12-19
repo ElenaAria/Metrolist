@@ -40,7 +40,7 @@ fun LibraryScreen(
     onPlayed: () -> Unit,
 ) {
     val status by link.status.collectAsState()
-    val artwork by link.artwork.collectAsState()
+    val artwork = link.artwork.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     val items = remember(parentId) { mutableStateListOf<WearMediaEntry>() }
     var page by remember(parentId) { mutableIntStateOf(0) }

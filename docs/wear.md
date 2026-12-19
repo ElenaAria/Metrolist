@@ -15,11 +15,17 @@ The phone declares the `asteri_phone` capability in `androidApp/src/main/res/val
 | `/asteri/hello`, `/asteri/bye` | watch → phone | empty |
 | `/asteri/state` | phone → watch | `WearNowPlaying` |
 | `/asteri/command` | watch → phone | `WearCommand` |
-| `/asteri/queue/get`, `/asteri/queue` | both | empty, then `WearQueue` (100 songs around the current one) |
+| `/asteri/queue/get`, `/asteri/queue` | both | empty, then `WearQueue` (100 songs around the current one), only while the queue screen is open |
 | `/asteri/browse/get`, `/asteri/browse` | both | `WearBrowseRequest`, then `WearBrowsePage` (40 items per page) |
 | `/asteri/art/get`, `/asteri/art` | both | `WearArtRequest`, then a 200 px JPEG prefixed by its key |
 
 The watch advances the progress ring from the last position it received, and the phone sends a new state on every player event. This keeps the Bluetooth link idle while a song plays.
+
+Buttons update the watch screen before the phone answers. Each command carries a sequence number that the phone echoes as `ackSeq`, and the watch holds back for up to two seconds any snapshot taken before its latest command, so a late reply cannot undo the button press. Bezel turns are batched into one volume command every 120 ms.
+
+Artwork is the largest traffic. The watch requests at most two images at a time, newest first, and drops requests for rows that scrolled away. The phone caches encoded images and loads at most two at once, so state messages are not stuck behind images. Messages are decoded on a background thread on the watch.
+
+The watch's debug build is not debuggable and is shrunk with R8, because a debuggable Compose app stutters on watch hardware. It keeps the `.debug` suffix and debug key, so it still pairs with the phone's debug build.
 
 ## Strings
 

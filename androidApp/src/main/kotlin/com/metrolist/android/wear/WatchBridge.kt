@@ -50,7 +50,9 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -79,6 +81,13 @@ internal class WatchBridge private constructor(
     private val browsedItems = LruCache<String, MediaItem>(MAX_BROWSED_ITEMS)
     private var queueSignature: Int? = null
     private var queueRevision = 0L
+    private var lastCommandSeq = 0L
+
+    // Encoded artwork by key; the watch asks again for images it dropped from its own cache.
+    private val artCache = LruCache<String, ByteArray>(MAX_CACHED_ART)
+
+    // Few concurrent loads keep artwork from crowding state messages off the Bluetooth link.
+    private val artLoads = Semaphore(MAX_ART_LOADS)
 
     private val playerListener =
         object : Player.Listener {
@@ -126,7 +135,9 @@ internal class WatchBridge private constructor(
                 val command = WearCodec.decode<WearCommand>(data) ?: return
                 subscribers[nodeId] = SystemClock.elapsedRealtime()
                 startWatching()
-                apply(connect() ?: return, command)
+                val player = connect() ?: return
+                lastCommandSeq = maxOf(lastCommandSeq, command.seq)
+                apply(player, command)
             }
 
             WearPaths.QUEUE_REQUEST -> {
@@ -141,7 +152,8 @@ internal class WatchBridge private constructor(
 
             WearPaths.ART_REQUEST -> {
                 val request = WearCodec.decode<WearArtRequest>(data) ?: return
-                val image = artwork(request.artKey) ?: return
+                val image = artCache.get(request.artKey) ?: artLoads.withPermit { artwork(request.artKey) } ?: return
+                artCache.put(request.artKey, image)
                 send(nodeId, WearPaths.ART, WearCodec.encodeArt(request.artKey, image))
             }
         }
@@ -202,6 +214,7 @@ internal class WatchBridge private constructor(
         browser = null
         queueSignature = null
         browsedItems.evictAll()
+        artCache.evictAll()
         jobs.forEach(Job::cancel)
     }
 
@@ -213,19 +226,14 @@ internal class WatchBridge private constructor(
             scope.launch {
                 delay(PUSH_DEBOUNCE_MS)
                 val player = browser?.takeIf { it.isConnected } ?: return@launch
-                val nodes = subscribers.keys.toList()
                 val signature = queueSignature(player)
-                val queueChanged = signature != queueSignature
-                if (queueChanged) {
+                if (signature != queueSignature) {
                     queueSignature = signature
                     queueRevision++
                 }
+                // The queue is only sent on request: a watch asks for it when the revision changes while its queue is open.
                 val state = WearCodec.encode(nowPlaying(player))
-                val queue = if (queueChanged) WearCodec.encode(queue(player)) else null
-                nodes.forEach { node ->
-                    send(node, WearPaths.STATE, state)
-                    queue?.let { send(node, WearPaths.QUEUE, it) }
-                }
+                subscribers.keys.toList().forEach { node -> send(node, WearPaths.STATE, state) }
             }
     }
 
@@ -265,6 +273,7 @@ internal class WatchBridge private constructor(
             queueRevision = queueRevision,
             volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC),
             maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+            ackSeq = lastCommandSeq,
         )
     }
 
@@ -324,8 +333,10 @@ internal class WatchBridge private constructor(
             }
 
             WearCommandType.VOLUME_UP, WearCommandType.VOLUME_DOWN -> {
-                val direction = if (command.type == WearCommandType.VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+                val steps = command.steps.coerceAtLeast(1) * if (command.type == WearCommandType.VOLUME_UP) 1 else -1
+                val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC) + steps
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, volume.coerceIn(0, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
+                // Volume changes raise no player event; other commands are pushed by the player or like listeners.
                 schedulePush()
             }
 
@@ -443,6 +454,8 @@ internal class WatchBridge private constructor(
         private const val EXPIRY_CHECK_MS = 15_000L
         private const val MAX_BROWSED_ITEMS = 400
         private const val ART_JPEG_QUALITY = 80
+        private const val MAX_CACHED_ART = 64
+        private const val MAX_ART_LOADS = 2
 
         @Volatile
         private var instance: WatchBridge? = null

@@ -52,6 +52,8 @@ data class WearNowPlaying(
     val queueRevision: Long = 0L,
     val volume: Int = 0,
     val maxVolume: Int = 0,
+    /** The [WearCommand.seq] of the last command the phone applied before taking this snapshot. */
+    val ackSeq: Long = 0L,
 )
 
 @Serializable
@@ -76,6 +78,10 @@ data class WearCommand(
     val positionMs: Long = 0L,
     val index: Int = -1,
     val mediaId: String? = null,
+    /** Increases with every command a watch sends, so it can drop snapshots taken before its latest command. */
+    val seq: Long = 0L,
+    /** Volume steps for [WearCommandType.VOLUME_UP] and [WearCommandType.VOLUME_DOWN]; bezel turns are batched. */
+    val steps: Int = 1,
 )
 
 @Serializable

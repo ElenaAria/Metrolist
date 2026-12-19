@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -26,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -45,6 +48,7 @@ import androidx.wear.compose.material3.Text
 import com.asteri.wear.LinkStatus
 import com.asteri.wear.PhoneLink
 import com.asteri.wear.R
+import com.asteri.wear.TimedNowPlaying
 import com.asteri.wear.protocol.WearCommand
 import com.asteri.wear.protocol.WearCommandType
 import kotlinx.coroutines.delay
@@ -61,21 +65,13 @@ fun PlayerScreen(
 ) {
     val status by link.status.collectAsState()
     val timed by link.nowPlaying.collectAsState()
-    val artwork by link.artwork.collectAsState()
+    val artwork = link.artwork.collectAsState()
     val focusRequester = remember { FocusRequester() }
     var rotary by remember { mutableFloatStateOf(0f) }
     var volumeShownAt by remember { mutableLongStateOf(0L) }
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var showVolume by remember { mutableStateOf(false) }
 
     val state = timed?.state
-    LaunchedEffect(state?.playing, timed) {
-        while (state?.playing == true) {
-            now = SystemClock.elapsedRealtime()
-            delay(1_000L)
-        }
-        now = SystemClock.elapsedRealtime()
-    }
     LaunchedEffect(volumeShownAt) {
         if (volumeShownAt == 0L) return@LaunchedEffect
         showVolume = true
@@ -93,7 +89,7 @@ fun PlayerScreen(
                     .onRotaryScrollEvent { event ->
                         rotary += event.verticalScrollPixels
                         if (abs(rotary) >= ROTARY_STEP_PX) {
-                            link.command(WearCommand(if (rotary > 0) WearCommandType.VOLUME_UP else WearCommandType.VOLUME_DOWN))
+                            link.adjustVolume(if (rotary > 0) 1 else -1)
                             rotary = 0f
                             volumeShownAt = SystemClock.elapsedRealtime()
                         }
@@ -112,24 +108,8 @@ fun PlayerScreen(
                 }
 
                 else -> {
-                    state.artKey?.let(artwork::get)?.let { image ->
-                        Image(
-                            bitmap = image,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)))
-                    }
-                    val duration = state.durationMs
-                    if (duration > 0) {
-                        val position = timed?.positionAt(now) ?: 0L
-                        CircularProgressIndicator(
-                            progress = { (position.toFloat() / duration).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxSize().padding(2.dp),
-                            strokeWidth = 4.dp,
-                        )
-                    }
+                    ArtworkBackground(state.artKey, artwork)
+                    timed?.let { ProgressRing(it) }
                     Column(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 30.dp),
                         verticalArrangement = Arrangement.Center,
@@ -229,4 +209,41 @@ private fun NothingPlaying(onOpenLibrary: () -> Unit) {
             label = { Text(stringResource(R.string.library)) },
         )
     }
+}
+
+@Composable
+private fun ArtworkBackground(
+    artKey: String?,
+    artwork: State<Map<String, ImageBitmap>>,
+) {
+    val image by remember(artKey, artwork) { derivedStateOf { artKey?.let { artwork.value[it] } } }
+    image?.let {
+        Image(
+            bitmap = it,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)))
+    }
+}
+
+// Owns the once-a-second tick, so only the ring redraws while a song plays.
+@Composable
+private fun ProgressRing(timed: TimedNowPlaying) {
+    val duration = timed.state.durationMs
+    if (duration <= 0) return
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(timed) {
+        now = SystemClock.elapsedRealtime()
+        while (timed.state.playing) {
+            delay(1_000L - (SystemClock.elapsedRealtime() - timed.receivedAt) % 1_000L)
+            now = SystemClock.elapsedRealtime()
+        }
+    }
+    CircularProgressIndicator(
+        progress = { (timed.positionAt(now).toFloat() / duration).coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxSize().padding(2.dp),
+        strokeWidth = 4.dp,
+    )
 }

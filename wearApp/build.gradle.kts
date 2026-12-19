@@ -43,8 +43,14 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = if (hasReleaseSigning) signingConfigs["release"] else null
         }
+        // Pairs with the phone's debug build (same ID suffix and debug key), but runs optimized: a debuggable,
+        // unshrunk Compose app stutters on watch hardware.
         debug {
             applicationIdSuffix = ".debug"
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 

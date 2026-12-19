@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,14 +34,19 @@ import com.asteri.wear.R
 internal fun Thumbnail(
     link: PhoneLink,
     artKey: String?,
-    artwork: Map<String, ImageBitmap>,
+    artwork: State<Map<String, ImageBitmap>>,
     fallbackIcon: Int,
 ) {
-    LaunchedEffect(artKey) { artKey?.let(link::requestArt) }
-    val image = artKey?.let(artwork::get)
-    if (image != null) {
+    DisposableEffect(artKey) {
+        artKey?.let(link::requestArt)
+        onDispose { artKey?.let(link::cancelArt) }
+    }
+    // Reading the map through derivedStateOf redraws this row only when its own image arrives.
+    val image by remember(artKey, artwork) { derivedStateOf { artKey?.let { artwork.value[it] } } }
+    val bitmap = image
+    if (bitmap != null) {
         Image(
-            bitmap = image,
+            bitmap = bitmap,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(32.dp).clip(CircleShape),

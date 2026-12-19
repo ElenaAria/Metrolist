@@ -2,6 +2,7 @@ package com.asteri.wear
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.HandlerThread
 import android.os.SystemClock
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -10,9 +11,11 @@ import com.asteri.wear.protocol.WearBrowsePage
 import com.asteri.wear.protocol.WearBrowseRequest
 import com.asteri.wear.protocol.WearCodec
 import com.asteri.wear.protocol.WearCommand
+import com.asteri.wear.protocol.WearCommandType
 import com.asteri.wear.protocol.WearNowPlaying
 import com.asteri.wear.protocol.WearPaths
 import com.asteri.wear.protocol.WearQueue
+import com.asteri.wear.protocol.WearRepeatMode
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.MessageEvent
@@ -20,6 +23,7 @@ import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 enum class LinkStatus { SEARCHING, NO_PHONE, CONNECTED }
 
@@ -47,10 +52,19 @@ data class TimedNowPlaying(
     }
 }
 
-class PhoneLink(
+class PhoneLink private constructor(
     context: Context,
 ) : MessageClient.OnMessageReceivedListener {
-    private val messages = Wearable.getMessageClient(context)
+    // Messages are decoded on their own thread so JSON and images never stall the UI.
+    private val listenerThread = HandlerThread("PhoneLink").apply { start() }
+    private val messages =
+        Wearable.getMessageClient(
+            context,
+            Wearable.WearableOptions
+                .Builder()
+                .setLooper(listenerThread.looper)
+                .build(),
+        )
     private val capabilities = Wearable.getCapabilityClient(context)
 
     private val _status = MutableStateFlow(LinkStatus.SEARCHING)
@@ -62,13 +76,30 @@ class PhoneLink(
     private val _artwork = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
     val artwork: StateFlow<Map<String, ImageBitmap>> = _artwork.asStateFlow()
 
-    private val requestedArt = ConcurrentHashMap.newKeySet<String>()
     private val browseWaiters = ConcurrentHashMap<Long, CompletableDeferred<WearBrowsePage>>()
     private val nextRequestId = AtomicLong()
 
     @Volatile
     private var phoneNode: String? = null
     private var scope: CoroutineScope? = null
+
+    // Commands update the screen at once; snapshots the phone took before the latest command are held back briefly.
+    private val nextSeq = AtomicLong()
+
+    @Volatile
+    private var lastSentAt = 0L
+    private var heldState: Job? = null
+
+    @Volatile
+    private var queueWatchers = 0
+
+    private var pendingVolumeSteps = 0
+    private var volumeFlush: Job? = null
+
+    // Artwork is fetched a few images at a time, newest request first, so the visible rows load before old ones.
+    private val artLock = Any()
+    private val artPending = ArrayDeque<String>()
+    private val artInFlight = mutableMapOf<String, Long>()
 
     /** Keeps the phone subscribed while the calling scope is active, which the activity ties to being visible. */
     suspend fun run(scope: CoroutineScope) {
@@ -101,6 +132,10 @@ class PhoneLink(
                 messages.removeListener(this@PhoneLink)
             }
             this.scope = null
+            synchronized(artLock) {
+                artPending.clear()
+                artInFlight.clear()
+            }
             _status.value = LinkStatus.SEARCHING
         }
     }
@@ -120,11 +155,19 @@ class PhoneLink(
         when (event.path) {
             WearPaths.STATE -> {
                 val state = WearCodec.decode<WearNowPlaying>(event.data) ?: return
-                _nowPlaying.value = TimedNowPlaying(state, SystemClock.elapsedRealtime())
                 _status.value = LinkStatus.CONNECTED
-                state.artKey?.let(::requestArt)
-                val queue = _queue.value
-                if (state.hasMedia && (queue == null || queue.revision != state.queueRevision)) requestQueue()
+                heldState?.cancel()
+                val stale = state.ackSeq < nextSeq.get() && SystemClock.elapsedRealtime() - lastSentAt < ACK_WAIT_MS
+                if (stale) {
+                    // A newer snapshot normally follows; if the command was lost, this one still shows up.
+                    heldState =
+                        scope?.launch {
+                            delay(ACK_WAIT_MS)
+                            applyState(state)
+                        }
+                } else {
+                    applyState(state)
+                }
             }
 
             WearPaths.QUEUE -> {
@@ -138,29 +181,178 @@ class PhoneLink(
 
             WearPaths.ART -> {
                 val (key, bytes) = WearCodec.decodeArt(event.data) ?: return
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() ?: return
-                _artwork.update { current ->
-                    // Keeps the most recent images; a dropped one is requested again when it is shown.
-                    val trimmed =
-                        if (current.size >= MAX_ARTWORK) {
-                            current.entries.drop(current.size - MAX_ARTWORK + 1).associate { it.toPair() }
-                        } else {
-                            current
-                        }
-                    if (trimmed !== current) requestedArt.retainAll(trimmed.keys + key)
-                    trimmed + (key to bitmap)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.apply { prepareToDraw() }?.asImageBitmap()
+                synchronized(artLock) { artInFlight.remove(key) }
+                if (bitmap != null) {
+                    _artwork.update { current ->
+                        // Keeps the most recent images; a dropped one is requested again when it is shown.
+                        val trimmed =
+                            if (current.size >= MAX_ARTWORK) {
+                                current.entries.drop(current.size - MAX_ARTWORK + 1).associate { it.toPair() }
+                            } else {
+                                current
+                            }
+                        trimmed + (key to bitmap)
+                    }
                 }
+                pumpArt()
             }
         }
     }
 
-    fun command(command: WearCommand) = send(WearPaths.COMMAND, WearCodec.encode(command))
+    private fun applyState(state: WearNowPlaying) {
+        _nowPlaying.value = TimedNowPlaying(state, SystemClock.elapsedRealtime())
+        state.artKey?.let(::requestArt)
+        if (queueWatchers > 0 && state.hasMedia && _queue.value?.revision != state.queueRevision) requestQueue()
+    }
+
+    fun command(command: WearCommand) {
+        val seq = nextSeq.incrementAndGet()
+        lastSentAt = SystemClock.elapsedRealtime()
+        predict(command)
+        send(WearPaths.COMMAND, WearCodec.encode(command.copy(seq = seq)))
+    }
+
+    /** Turns of the bezel arrive in quick bursts; they are shown at once and sent to the phone as one command. */
+    fun adjustVolume(step: Int) {
+        val timed = _nowPlaying.value ?: return
+        val state = timed.state
+        if (state.maxVolume <= 0) return
+        _nowPlaying.value = timed.copy(state = state.copy(volume = (state.volume + step).coerceIn(0, state.maxVolume)))
+        pendingVolumeSteps += step
+        if (volumeFlush?.isActive == true) return
+        volumeFlush =
+            scope?.launch {
+                delay(VOLUME_BATCH_MS)
+                val steps = pendingVolumeSteps
+                pendingVolumeSteps = 0
+                if (steps == 0) return@launch
+                val type = if (steps > 0) WearCommandType.VOLUME_UP else WearCommandType.VOLUME_DOWN
+                val seq = nextSeq.incrementAndGet()
+                lastSentAt = SystemClock.elapsedRealtime()
+                sendTo(phoneNode ?: return@launch, WearPaths.COMMAND, WearCodec.encode(WearCommand(type, seq = seq, steps = abs(steps))))
+            }
+    }
+
+    // Shows the expected result of a command before the phone confirms it over Bluetooth.
+    private fun predict(command: WearCommand) {
+        val timed = _nowPlaying.value ?: return
+        val now = SystemClock.elapsedRealtime()
+        val state = timed.state
+        val position = timed.positionAt(now)
+        val predicted =
+            when (command.type) {
+                WearCommandType.PLAY -> {
+                    state.copy(playing = true, positionMs = position)
+                }
+
+                WearCommandType.PAUSE -> {
+                    state.copy(playing = false, positionMs = position)
+                }
+
+                WearCommandType.SEEK -> {
+                    state.copy(positionMs = command.positionMs)
+                }
+
+                WearCommandType.TOGGLE_LIKE -> {
+                    state.copy(liked = !state.liked)
+                }
+
+                WearCommandType.TOGGLE_SHUFFLE -> {
+                    state.copy(shuffle = !state.shuffle)
+                }
+
+                WearCommandType.CYCLE_REPEAT -> {
+                    val next =
+                        when (state.repeat) {
+                            WearRepeatMode.OFF -> WearRepeatMode.ALL
+                            WearRepeatMode.ALL -> WearRepeatMode.ONE
+                            WearRepeatMode.ONE -> WearRepeatMode.OFF
+                        }
+                    state.copy(repeat = next)
+                }
+
+                WearCommandType.NEXT -> {
+                    queueSong(state, state.queueIndex + 1) ?: state.copy(positionMs = 0L)
+                }
+
+                // Like the phone, Previous restarts the song after its first few seconds.
+                WearCommandType.PREVIOUS -> {
+                    if (position > RESTART_THRESHOLD_MS) {
+                        state.copy(positionMs = 0L)
+                    } else {
+                        queueSong(state, state.queueIndex - 1) ?: state.copy(positionMs = 0L)
+                    }
+                }
+
+                WearCommandType.PLAY_QUEUE_INDEX -> {
+                    queueSong(state, command.index)?.copy(playing = true) ?: return
+                }
+
+                else -> {
+                    return
+                }
+            }
+        _nowPlaying.value = TimedNowPlaying(predicted, now)
+    }
+
+    private fun queueSong(
+        state: WearNowPlaying,
+        index: Int,
+    ): WearNowPlaying? {
+        // With shuffle on, the next song follows the shuffle order rather than the listed one.
+        if (state.shuffle) return null
+        val queue = _queue.value ?: return null
+        val entry = queue.items.getOrNull(index - queue.offset) ?: return null
+        return state.copy(
+            mediaId = entry.id,
+            title = entry.title,
+            artist = entry.subtitle,
+            artKey = entry.artKey,
+            positionMs = 0L,
+            durationMs = 0L,
+            liked = false,
+            queueIndex = index,
+        )
+    }
+
+    /** Call while a screen shows the queue; the queue is only transferred while one does. */
+    fun watchQueue(watching: Boolean) {
+        queueWatchers = (queueWatchers + if (watching) 1 else -1).coerceAtLeast(0)
+        if (watching) requestQueue()
+    }
 
     fun requestQueue() = send(WearPaths.QUEUE_REQUEST, ByteArray(0))
 
     fun requestArt(artKey: String) {
-        if (artKey in _artwork.value || !requestedArt.add(artKey)) return
-        send(WearPaths.ART_REQUEST, WearCodec.encode(WearArtRequest(artKey)))
+        if (artKey in _artwork.value) return
+        synchronized(artLock) {
+            if (artKey in artInFlight) return
+            artPending.remove(artKey)
+            artPending.addLast(artKey)
+            while (artPending.size > MAX_PENDING_ART) artPending.removeFirst()
+        }
+        pumpArt()
+    }
+
+    /** Drops a request for a row that scrolled away before its image was sent for. */
+    fun cancelArt(artKey: String) {
+        synchronized(artLock) { artPending.remove(artKey) }
+    }
+
+    private fun pumpArt() {
+        val toSend = mutableListOf<String>()
+        synchronized(artLock) {
+            val now = SystemClock.elapsedRealtime()
+            artInFlight.entries.removeAll { now - it.value > ART_TIMEOUT_MS }
+            while (artInFlight.size < MAX_ART_IN_FLIGHT && artPending.isNotEmpty()) {
+                val key = artPending.removeLast()
+                if (key in _artwork.value) continue
+                artInFlight[key] = now
+                toSend += key
+            }
+        }
+        toSend.forEach { send(WearPaths.ART_REQUEST, WearCodec.encode(WearArtRequest(it))) }
     }
 
     suspend fun browse(
@@ -201,10 +393,25 @@ class PhoneLink(
             false
         }
 
-    private companion object {
-        const val SEARCH_RETRY_MS = 5_000L
-        const val HELLO_RETRY_MS = 4_000L
-        const val BROWSE_TIMEOUT_MS = 20_000L
-        const val MAX_ARTWORK = 60
+    companion object {
+        @Volatile
+        private var instance: PhoneLink? = null
+
+        /** One link per process, so its listener thread outlives activity recreation. */
+        fun get(context: Context): PhoneLink =
+            instance ?: synchronized(this) {
+                instance ?: PhoneLink(context.applicationContext).also { instance = it }
+            }
+
+        private const val SEARCH_RETRY_MS = 5_000L
+        private const val HELLO_RETRY_MS = 4_000L
+        private const val BROWSE_TIMEOUT_MS = 20_000L
+        private const val ACK_WAIT_MS = 2_000L
+        private const val VOLUME_BATCH_MS = 120L
+        private const val RESTART_THRESHOLD_MS = 3_000L
+        private const val MAX_ARTWORK = 60
+        private const val MAX_PENDING_ART = 12
+        private const val MAX_ART_IN_FLIGHT = 2
+        private const val ART_TIMEOUT_MS = 6_000L
     }
 }

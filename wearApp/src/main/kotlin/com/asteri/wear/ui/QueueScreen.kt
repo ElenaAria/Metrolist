@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,11 +45,14 @@ fun QueueScreen(
     val status by link.status.collectAsState()
     val queue by link.queue.collectAsState()
     val timed by link.nowPlaying.collectAsState()
-    val artwork by link.artwork.collectAsState()
+    val artwork = link.artwork.collectAsState()
     val listState = rememberTransformingLazyColumnState()
     var scrolled by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { link.requestQueue() }
+    DisposableEffect(link) {
+        link.watchQueue(true)
+        onDispose { link.watchQueue(false) }
+    }
     LaunchedEffect(queue) {
         val current = queue ?: return@LaunchedEffect
         if (scrolled || current.currentIndex < 0) return@LaunchedEffect
