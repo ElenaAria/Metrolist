@@ -1,0 +1,77 @@
+package com.asteri.wear.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.Text
+import com.asteri.wear.LinkStatus
+import com.asteri.wear.PhoneLink
+import com.asteri.wear.R
+
+/** A small artwork thumbnail for list rows, falling back to [fallbackIcon] until the phone sends the image. */
+@Composable
+internal fun Thumbnail(
+    link: PhoneLink,
+    artKey: String?,
+    artwork: Map<String, ImageBitmap>,
+    fallbackIcon: Int,
+) {
+    LaunchedEffect(artKey) { artKey?.let(link::requestArt) }
+    val image = artKey?.let(artwork::get)
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(32.dp).clip(CircleShape),
+        )
+    } else {
+        Icon(painter = painterResource(fallbackIcon), contentDescription = null, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** Shown in place of a screen's content while the phone cannot be reached. */
+@Composable
+internal fun LinkMessage(status: LinkStatus) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_smartphone),
+            contentDescription = null,
+            modifier = Modifier.size(28.dp),
+        )
+        Text(
+            text = stringResource(if (status == LinkStatus.NO_PHONE) R.string.no_phone else R.string.connecting),
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            text = stringResource(R.string.phone_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}

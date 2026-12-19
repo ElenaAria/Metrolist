@@ -642,6 +642,18 @@
         </service>
 
         <service
+            android:name="com.metrolist.android.wear.WatchListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data
+                    android:host="*"
+                    android:pathPrefix="/asteri"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name="com.metrolist.android.car.MetrolistCarAppService"
             android:exported="true"
             tools:ignore="ExportedService">

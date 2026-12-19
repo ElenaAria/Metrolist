@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connecting">Telefona bağlanılıyor…</string>
+    <string name="no_phone">Telefon bulunamadı</string>
+    <string name="phone_hint">Asteri yüklü telefonunu yakında tut</string>
+    <string name="nothing_playing">Çalan bir şey yok</string>
+    <string name="play">Oynat</string>
+    <string name="pause">Duraklat</string>
+    <string name="next">Sonraki</string>
+    <string name="previous">Önceki</string>
+    <string name="like">Beğen</string>
+    <string name="unlike">Beğeniyi kaldır</string>
+    <string name="queue">Sıradakiler</string>
+    <string name="library">Kitaplık</string>
+    <string name="shuffle">Karıştır</string>
+    <string name="repeat">Tekrarla</string>
+    <string name="load_more">Daha fazla</string>
+    <string name="load_failed">Yüklenemedi</string>
+    <string name="retry">Tekrar dene</string>
+    <string name="empty">Burada bir şey yok</string>
+    <string name="volume">Ses %1$d/%2$d</string>
+</resources>

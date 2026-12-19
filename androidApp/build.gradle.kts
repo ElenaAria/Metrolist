@@ -446,6 +446,9 @@ configurations
 
 dependencies {
     implementation(project(":shared"))
+    implementation(project(":wearProtocol"))
+    implementation(libs.play.services.wearable)
+    implementation(libs.kotlinx.coroutines.play.services)
 
     implementation(libs.activity)
     implementation(libs.androidx.exifinterface)

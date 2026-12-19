@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Asteri</string>
+    <string name="connecting">Connecting to phone…</string>
+    <string name="no_phone">Phone not found</string>
+    <string name="phone_hint">Keep your phone nearby with Asteri installed</string>
+    <string name="nothing_playing">Nothing playing</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="next">Next</string>
+    <string name="previous">Previous</string>
+    <string name="like">Like</string>
+    <string name="unlike">Remove like</string>
+    <string name="queue">Up next</string>
+    <string name="library">Library</string>
+    <string name="shuffle">Shuffle</string>
+    <string name="repeat">Repeat</string>
+    <string name="load_more">Load more</string>
+    <string name="load_failed">Couldn\'t load</string>
+    <string name="retry">Retry</string>
+    <string name="empty">Nothing here</string>
+    <string name="volume">Volume %1$d/%2$d</string>
+</resources>

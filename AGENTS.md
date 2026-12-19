@@ -77,6 +77,8 @@ Explain this policy and ask for a maintainer decision before coding a rejected f
 | `listenTogetherProto` | JVM protobuf generation. Models and codecs live in `shared`. |
 | `metroproto` | Upstream protobuf schema submodule. Do not modify it here. |
 | `opusDecoder` | Vendored Media3/libopus JNI decoder. `buildOpusJni` is cacheable and builds ARM ABIs only. |
+| `wearApp` | Wear OS remote for the phone app. See [wear.md](docs/wear.md). |
+| `wearProtocol` | Messages shared by `wearApp` and the phone's watch bridge. |
 
 InnerTubeX is an external dependency maintained in a separate repository.
 
