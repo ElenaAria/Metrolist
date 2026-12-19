@@ -794,6 +794,18 @@ class Settings(
     var deviceConnectRelayUrl by preference("")
     var smartDjMixMode by preference(0)
     var smartDjTempoCache by preference("")
+    var smartDjKeyMatching by preference(true)
+    var smartDjLoudnessMatching by preference(true)
+    var smartDjVocalAvoidance by preference(true)
+    var smartDjThreeBandEq by preference(true)
+    var smartDjGenreRules by preference(true)
+    var smartDjBuildUpLoop by preference(true)
+    var smartDjRewind by preference(true)
+    var smartDjChorusEntry by preference(false)
+    var smartDjLearning by preference(true)
+    var smartDjSmartOrder by preference(true)
+    var smartDjLearningState by preference("")
+    var smartDjProfileCache by preference("")
     var deviceConnectDefaultDeviceId by preference(DeviceConnectDefaultDeviceIdKey, "")
 
     var swipeThumbnail by preference(true)
@@ -1518,6 +1530,8 @@ class Settings(
                     "deviceConnectLastUsedDeviceId",
                     "listenTogetherAutoJoinPairedRoom",
                     "smartDjTempoCache",
+                    "smartDjLearningState",
+                    "smartDjProfileCache",
                     "cachedAvailableUpdateJson",
                     "cachedUpdateReleasesJson",
                     "pendingUpdateReleaseJson",

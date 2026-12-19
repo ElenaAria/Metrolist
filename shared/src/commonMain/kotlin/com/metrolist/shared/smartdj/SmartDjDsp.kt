@@ -28,6 +28,48 @@ internal data class SmartDjBiquadCoefficients(
     companion object {
         val Identity = SmartDjBiquadCoefficients(1.0, 0.0, 0.0, 0.0, 0.0)
 
+        /** Shelf that applies [gainDb] above [frequencyHz]. */
+        fun highShelf(
+            sampleRate: Double,
+            frequencyHz: Double,
+            gainDb: Double,
+        ): SmartDjBiquadCoefficients {
+            val a = 10.0.pow(gainDb / 40.0)
+            val w = 2.0 * PI * frequencyHz.coerceIn(10.0, sampleRate * 0.45) / sampleRate
+            val cosW = cos(w)
+            val alpha = sin(w) / 2.0 * sqrt(2.0)
+            val t = 2.0 * sqrt(a) * alpha
+            val a0 = (a + 1) - (a - 1) * cosW + t
+            return SmartDjBiquadCoefficients(
+                a * ((a + 1) + (a - 1) * cosW + t) / a0,
+                -2 * a * ((a - 1) + (a + 1) * cosW) / a0,
+                a * ((a + 1) + (a - 1) * cosW - t) / a0,
+                2 * ((a - 1) - (a + 1) * cosW) / a0,
+                ((a + 1) - (a - 1) * cosW - t) / a0,
+            )
+        }
+
+        /** Bell filter: [gainDb] around [frequencyHz], unity far away. */
+        fun peaking(
+            sampleRate: Double,
+            frequencyHz: Double,
+            q: Double,
+            gainDb: Double,
+        ): SmartDjBiquadCoefficients {
+            val a = 10.0.pow(gainDb / 40.0)
+            val w = 2.0 * PI * frequencyHz.coerceIn(10.0, sampleRate * 0.45) / sampleRate
+            val cosW = cos(w)
+            val alpha = sin(w) / (2.0 * q)
+            val a0 = 1 + alpha / a
+            return SmartDjBiquadCoefficients(
+                (1 + alpha * a) / a0,
+                -2 * cosW / a0,
+                (1 - alpha * a) / a0,
+                -2 * cosW / a0,
+                (1 - alpha / a) / a0,
+            )
+        }
+
         fun lowPass(
             sampleRate: Double,
             frequencyHz: Double,
@@ -157,6 +199,9 @@ enum class SmartDjTransitionStyle {
 
     /** A hard switch to the incoming song on a beat. */
     CUT,
+
+    /** The outgoing song spins backwards like a rewound record, then the incoming song hits on a beat. */
+    REWIND,
 }
 
 /** What one deck's effect chain does for the current audio block. */
@@ -170,6 +215,12 @@ data class SmartDjDeckControl(
     val userFilter: Float = 0f,
     /** Performance echo held by the user. */
     val userEcho: Boolean = false,
+    /** Hand the mids and highs over in turn, like a three-band DJ mixer, besides the bass swap. */
+    val threeBand: Boolean = false,
+    /** Swap the low end early and quickly, so heavy 808s never overlap. */
+    val earlyBassSwap: Boolean = false,
+    /** Length of the outgoing loop captured at the start of the transition, or 0 for none. */
+    val loopMs: Long = 0L,
 ) {
     val engaged: Boolean get() = role != SmartDjDeckRole.SOLO || abs(userFilter) >= USER_FILTER_DEADZONE || userEcho
 
@@ -211,12 +262,39 @@ object SmartDjCurves {
     fun outgoingHighPassHz(
         p: Float,
         swapHz: Float = SWAP_HZ,
-    ): Float = logSweep(BASS_FLOOR_HZ, swapHz, smoothstep(SWAP_START, SWAP_END, p))
+        early: Boolean = false,
+    ): Float = logSweep(BASS_FLOOR_HZ, swapHz, swapProgress(p, early))
 
     fun incomingHighPassHz(
         p: Float,
         swapHz: Float = SWAP_HZ,
-    ): Float = logSweep(swapHz, BASS_FLOOR_HZ, smoothstep(SWAP_START, SWAP_END, p))
+        early: Boolean = false,
+    ): Float = logSweep(swapHz, BASS_FLOOR_HZ, swapProgress(p, early))
+
+    private fun swapProgress(
+        p: Float,
+        early: Boolean,
+    ): Float = if (early) smoothstep(EARLY_SWAP_START, EARLY_SWAP_END, p) else smoothstep(SWAP_START, SWAP_END, p)
+
+    /** Three-band handover: highs come first, then mids, and the bass swap follows. Returns (highDb, midDb). */
+    fun threeBandDb(
+        role: SmartDjDeckRole,
+        p: Float,
+    ): Pair<Float, Float> =
+        when (role) {
+            SmartDjDeckRole.INCOMING -> -HIGH_CUT_DB * (1f - smoothstep(0f, 0.35f, p)) to -MID_CUT_DB * (1f - smoothstep(0.15f, 0.55f, p))
+            SmartDjDeckRole.OUTGOING -> -HIGH_CUT_DB * smoothstep(0.5f, 0.85f, p) to -MID_CUT_DB * smoothstep(0.45f, 0.8f, p)
+            SmartDjDeckRole.SOLO -> 0f to 0f
+        }
+
+    /** Read speed of a rewind, rising from normal to fast backwards. */
+    fun rewindRate(p: Float): Float = 1f + 7f * smoothstep(0f, REWIND_END, p)
+
+    const val REWIND_END = 0.5f
+    private const val EARLY_SWAP_START = 0.1f
+    private const val EARLY_SWAP_END = 0.3f
+    private const val HIGH_CUT_DB = 15f
+    private const val MID_CUT_DB = 12f
 
     fun echoAmount(p: Float): Float = smoothstep(ECHO_START, ECHO_END, p)
 
@@ -254,6 +332,11 @@ object SmartDjCurves {
 
                 SmartDjTransitionStyle.CUT -> {
                     (1f - smoothstep(0.46f, 0.54f, p)) to smoothstep(0.46f, 0.54f, p)
+                }
+
+                // The deck plays the rewind itself; the incoming song hits right after it.
+                SmartDjTransitionStyle.REWIND -> {
+                    (1f - smoothstep(0.5f, 0.56f, p)) to smoothstep(0.54f, 0.58f, p)
                 }
             }
         return outgoing.coerceIn(0f, 1f) to incoming.coerceIn(0f, 1f)
@@ -296,6 +379,33 @@ class SmartDjDeckEffects(
     private var userEchoTailFrames = 0
     private var lastTransitionHighPassHz = SmartDjCurves.BASS_FLOOR_HZ
     private val engageStep = 1f / (ENGAGE_SECONDS * sampleRate)
+    private val highShelf = SmartDjTunableEq(sampleRate, channels)
+    private val midPeak = SmartDjTunableEq(sampleRate, channels)
+
+    // The last seconds of input, interleaved, for the rewind.
+    private val history = ShortArray(HISTORY_SECONDS * sampleRate * channels)
+    private var historyWrite = 0
+    private var historyFilled = 0
+    private var rewindRead = -1.0
+
+    // Outgoing loop: captured at the start of the transition, then repeated.
+    private var loop = FloatArray(0)
+    private var loopFrames = 0
+    private var loopFilled = 0
+    private var loopRead = 0
+
+    /** Keeps the newest input for a rewind; call for every block while a session runs. */
+    fun record(
+        samples: ShortArray,
+        count: Int,
+    ) {
+        for (i in 0 until count) {
+            history[historyWrite] = samples[i]
+            historyWrite++
+            if (historyWrite == history.size) historyWrite = 0
+        }
+        historyFilled = minOf(history.size, historyFilled + count)
+    }
 
     val isIdle: Boolean get() = amount == 0f
 
@@ -327,6 +437,19 @@ class SmartDjDeckEffects(
         work.copyInto(dry, 0, 0, samples)
         val p = control.progress
         val role = control.role
+        val outgoingRewind = control.style == SmartDjTransitionStyle.REWIND && role == SmartDjDeckRole.OUTGOING
+        if (outgoingRewind) {
+            playRewind(work, frames, p)
+        } else {
+            rewindRead = -1.0
+        }
+        if (role == SmartDjDeckRole.OUTGOING && control.loopMs > 0L && !outgoingRewind) {
+            playLoop(work, frames, control.loopMs)
+        } else if (loopFrames != 0) {
+            loopFrames = 0
+            loopFilled = 0
+            loopRead = 0
+        }
 
         // Transition filters.
         val highPassHz: Float? =
@@ -340,11 +463,11 @@ class SmartDjDeckEffects(
                 }
 
                 control.bassSwap && role == SmartDjDeckRole.OUTGOING -> {
-                    SmartDjCurves.outgoingHighPassHz(p)
+                    SmartDjCurves.outgoingHighPassHz(p, early = control.earlyBassSwap)
                 }
 
                 control.bassSwap && role == SmartDjDeckRole.INCOMING -> {
-                    SmartDjCurves.incomingHighPassHz(p)
+                    SmartDjCurves.incomingHighPassHz(p, early = control.earlyBassSwap)
                 }
 
                 else -> {
@@ -360,6 +483,15 @@ class SmartDjDeckEffects(
         if (control.style == SmartDjTransitionStyle.FILTER_SWEEP && role == SmartDjDeckRole.INCOMING) {
             val lowPassHz = SmartDjCurves.logSweep(300f, SmartDjCurves.OPEN_LOW_PASS_HZ, SmartDjCurves.smoothstep(0.1f, 0.9f, p))
             incomingLowPass.apply(work, frames, highPass = false, lowPassHz)
+        }
+
+        if (control.threeBand && role != SmartDjDeckRole.SOLO) {
+            val (highDb, midDb) = SmartDjCurves.threeBandDb(role, p)
+            highShelf.apply(work, frames, SmartDjTunableEq.Kind.HIGH_SHELF, 3_000f, highDb)
+            midPeak.apply(work, frames, SmartDjTunableEq.Kind.MID_PEAK, 1_000f, midDb)
+        } else {
+            highShelf.reset()
+            midPeak.reset()
         }
 
         // Transition echo.
@@ -442,7 +574,68 @@ class SmartDjDeckEffects(
         return true
     }
 
+    /** Replaces the block with the history read backwards, faster and faster, then silence. */
+    private fun playRewind(
+        work: FloatArray,
+        frames: Int,
+        p: Float,
+    ) {
+        val historyFrames = historyFilled / channels
+        val totalFrames = history.size / channels
+        if (rewindRead < 0.0) rewindRead = 0.0
+        val newestFrame = (historyWrite / channels - 1 + totalFrames) % totalFrames
+        val rate = SmartDjCurves.rewindRate(p)
+        for (i in 0 until frames) {
+            // rewindRead counts frames back from the newest one.
+            val back = rewindRead.toInt()
+            val audible = p < SmartDjCurves.REWIND_END + 0.06f && back < historyFrames
+            val frame = (newestFrame - back + totalFrames) % totalFrames
+            for (c in 0 until channels) {
+                work[i * channels + c] = if (audible) history[frame * channels + c] / 32768f else 0f
+            }
+            rewindRead += rate
+        }
+    }
+
+    /** Records [loopMs] of the outgoing song, then repeats it with short crossfades at the seam. */
+    private fun playLoop(
+        work: FloatArray,
+        frames: Int,
+        loopMs: Long,
+    ) {
+        if (loopFrames == 0) {
+            loopFrames = (loopMs * sampleRate / 1000).toInt().coerceIn(sampleRate / 4, MAX_LOOP_SECONDS * sampleRate)
+            if (loop.size < loopFrames * channels) loop = FloatArray(loopFrames * channels)
+            loopFilled = 0
+            loopRead = 0
+        }
+        val seam = minOf(SEAM_FRAMES, loopFrames / 4)
+        for (i in 0 until frames) {
+            if (loopFilled < loopFrames) {
+                for (c in 0 until channels) loop[loopFilled * channels + c] = work[i * channels + c]
+                loopFilled++
+                if (loopFilled == loopFrames) loopRead = seam
+                continue
+            }
+            val fromEnd = loopFrames - loopRead
+            for (c in 0 until channels) {
+                var y = loop[loopRead * channels + c]
+                // Blend the loop's end into its start so the seam does not click.
+                if (fromEnd <= seam) {
+                    val t = 1f - fromEnd.toFloat() / seam
+                    val start = loop[(seam - fromEnd).coerceIn(0, loopFrames - 1) * channels + c]
+                    y = y * (1f - t) + start * t
+                }
+                work[i * channels + c] = y
+            }
+            loopRead++
+            if (loopRead >= loopFrames) loopRead = seam
+        }
+    }
+
     private fun clearState() {
+        highShelf.reset()
+        midPeak.reset()
         transitionFilter.reset()
         incomingLowPass.reset()
         userFilter.reset()
@@ -463,6 +656,48 @@ class SmartDjDeckEffects(
         const val USER_ECHO_FEEDBACK = 0.45f
         const val USER_ECHO_WET = 0.35f
         const val USER_ECHO_TAIL_SECONDS = 3
+        const val HISTORY_SECONDS = 3
+        const val MAX_LOOP_SECONDS = 16
+        const val SEAM_FRAMES = 192
+    }
+}
+
+/** A per-channel shelf or bell whose gain can move every block; retunes on changes over 0.1 dB. */
+internal class SmartDjTunableEq(
+    private val sampleRate: Int,
+    private val channels: Int,
+) {
+    enum class Kind { HIGH_SHELF, MID_PEAK }
+
+    private val filters = Array(channels) { SmartDjBiquad() }
+    private var gainDb = Float.NaN
+
+    fun apply(
+        work: FloatArray,
+        frames: Int,
+        kind: Kind,
+        hz: Float,
+        gainDb: Float,
+    ) {
+        if (abs(gainDb) < 0.05f && (this.gainDb.isNaN() || abs(this.gainDb) < 0.05f)) {
+            this.gainDb = gainDb
+            return
+        }
+        if (this.gainDb.isNaN() || abs(gainDb - this.gainDb) > 0.1f) {
+            val coefficients =
+                when (kind) {
+                    Kind.HIGH_SHELF -> SmartDjBiquadCoefficients.highShelf(sampleRate.toDouble(), hz.toDouble(), gainDb.toDouble())
+                    Kind.MID_PEAK -> SmartDjBiquadCoefficients.peaking(sampleRate.toDouble(), hz.toDouble(), 0.7, gainDb.toDouble())
+                }
+            for (filter in filters) filter.coefficients = coefficients
+            this.gainDb = gainDb
+        }
+        for (c in 0 until channels) filters[c].process(work, offset = c, frames = frames, stride = channels)
+    }
+
+    fun reset() {
+        for (filter in filters) filter.reset()
+        gainDb = Float.NaN
     }
 }
 

@@ -34,6 +34,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -67,6 +68,12 @@ import com.metrolist.shared.generated.resources.smart_dj_description
 import com.metrolist.shared.generated.resources.smart_dj_echo
 import com.metrolist.shared.generated.resources.smart_dj_filter
 import com.metrolist.shared.generated.resources.smart_dj_filter_hint
+import com.metrolist.shared.generated.resources.smart_dj_genre_chill
+import com.metrolist.shared.generated.resources.smart_dj_genre_electronic
+import com.metrolist.shared.generated.resources.smart_dj_genre_hip_hop
+import com.metrolist.shared.generated.resources.smart_dj_genre_pop
+import com.metrolist.shared.generated.resources.smart_dj_genre_rock
+import com.metrolist.shared.generated.resources.smart_dj_genre_unsteady
 import com.metrolist.shared.generated.resources.smart_dj_home_subtitle
 import com.metrolist.shared.generated.resources.smart_dj_live
 import com.metrolist.shared.generated.resources.smart_dj_mix_mode
@@ -80,15 +87,45 @@ import com.metrolist.shared.generated.resources.smart_dj_mode_smart_desc
 import com.metrolist.shared.generated.resources.smart_dj_next_mix_in
 import com.metrolist.shared.generated.resources.smart_dj_next_style
 import com.metrolist.shared.generated.resources.smart_dj_no_song
+import com.metrolist.shared.generated.resources.smart_dj_opt_chorus
+import com.metrolist.shared.generated.resources.smart_dj_opt_chorus_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_eq
+import com.metrolist.shared.generated.resources.smart_dj_opt_eq_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_genre
+import com.metrolist.shared.generated.resources.smart_dj_opt_genre_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_key
+import com.metrolist.shared.generated.resources.smart_dj_opt_key_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_learning
+import com.metrolist.shared.generated.resources.smart_dj_opt_learning_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_loop
+import com.metrolist.shared.generated.resources.smart_dj_opt_loop_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_loudness
+import com.metrolist.shared.generated.resources.smart_dj_opt_loudness_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_order
+import com.metrolist.shared.generated.resources.smart_dj_opt_order_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_rewind
+import com.metrolist.shared.generated.resources.smart_dj_opt_rewind_desc
+import com.metrolist.shared.generated.resources.smart_dj_opt_vocals
+import com.metrolist.shared.generated.resources.smart_dj_opt_vocals_desc
+import com.metrolist.shared.generated.resources.smart_dj_reason_chorus
 import com.metrolist.shared.generated.resources.smart_dj_reason_drop
 import com.metrolist.shared.generated.resources.smart_dj_reason_far
 import com.metrolist.shared.generated.resources.smart_dj_reason_intro
+import com.metrolist.shared.generated.resources.smart_dj_reason_key_clash
+import com.metrolist.shared.generated.resources.smart_dj_reason_key_match
+import com.metrolist.shared.generated.resources.smart_dj_reason_live_ending
+import com.metrolist.shared.generated.resources.smart_dj_reason_loop
+import com.metrolist.shared.generated.resources.smart_dj_reason_loudness
 import com.metrolist.shared.generated.resources.smart_dj_reason_phrase
 import com.metrolist.shared.generated.resources.smart_dj_reason_silence
 import com.metrolist.shared.generated.resources.smart_dj_reason_tempo
+import com.metrolist.shared.generated.resources.smart_dj_reason_vocals
+import com.metrolist.shared.generated.resources.smart_dj_reset_learning
 import com.metrolist.shared.generated.resources.smart_dj_search
 import com.metrolist.shared.generated.resources.smart_dj_search_failed
 import com.metrolist.shared.generated.resources.smart_dj_search_hint
+import com.metrolist.shared.generated.resources.smart_dj_settings
+import com.metrolist.shared.generated.resources.smart_dj_settings_desc
 import com.metrolist.shared.generated.resources.smart_dj_start
 import com.metrolist.shared.generated.resources.smart_dj_start_choices
 import com.metrolist.shared.generated.resources.smart_dj_start_choices_desc
@@ -102,6 +139,7 @@ import com.metrolist.shared.generated.resources.smart_dj_style_blend
 import com.metrolist.shared.generated.resources.smart_dj_style_cut
 import com.metrolist.shared.generated.resources.smart_dj_style_echo
 import com.metrolist.shared.generated.resources.smart_dj_style_filter
+import com.metrolist.shared.generated.resources.smart_dj_style_rewind
 import com.metrolist.shared.generated.resources.smart_dj_style_vinyl
 import com.metrolist.shared.generated.resources.smart_dj_suggested_detail
 import com.metrolist.shared.generated.resources.smart_dj_suggested_mix
@@ -114,6 +152,7 @@ import com.metrolist.shared.playback.MusicQueueState
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjDeckLive
+import com.metrolist.shared.smartdj.SmartDjGenre
 import com.metrolist.shared.smartdj.SmartDjLive
 import com.metrolist.shared.smartdj.SmartDjMixMode
 import com.metrolist.shared.smartdj.SmartDjMixPlan
@@ -127,6 +166,7 @@ import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -208,6 +248,8 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
             if (djState.active) {
                 item(key = "live") { SmartDjLivePanel() }
             }
+
+            item(key = "settings") { SmartDjSettingsSection() }
 
             item(key = "mode") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -618,6 +660,7 @@ private fun smartDjStyleName(style: SmartDjTransitionStyle): String =
             SmartDjTransitionStyle.ECHO_OUT -> Res.string.smart_dj_style_echo
             SmartDjTransitionStyle.VINYL_STOP -> Res.string.smart_dj_style_vinyl
             SmartDjTransitionStyle.CUT -> Res.string.smart_dj_style_cut
+            SmartDjTransitionStyle.REWIND -> Res.string.smart_dj_style_rewind
         },
     )
 
@@ -657,12 +700,19 @@ private fun SmartDjPlanCard(
             )
             val outgoingBpm = live.current?.bpm
             val incomingBpm = live.next?.bpm
-            if (outgoingBpm != null && incomingBpm != null) {
-                Text(
-                    stringResource(Res.string.smart_dj_tempo_pair, outgoingBpm.roundToInt(), incomingBpm.roundToInt()),
-                    style = MaterialTheme.typography.bodySmall,
+            val outgoingKey = plan.outgoingKey
+            val incomingKey = plan.incomingKey
+            val details =
+                listOfNotNull(
+                    smartDjGenreName(plan.genre),
+                    if (outgoingBpm != null && incomingBpm != null) {
+                        stringResource(Res.string.smart_dj_tempo_pair, outgoingBpm.roundToInt(), incomingBpm.roundToInt())
+                    } else {
+                        null
+                    },
+                    if (outgoingKey != null && incomingKey != null) "${outgoingKey.camelot} → ${incomingKey.camelot}" else null,
                 )
-            }
+            Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
             if (plan.reasons.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     plan.reasons.forEach { reason ->
@@ -690,6 +740,13 @@ private fun smartDjReasonName(reason: SmartDjMixReason): String =
             SmartDjMixReason.TEMPO_FAR -> Res.string.smart_dj_reason_far
             SmartDjMixReason.SKIPS_SILENCE -> Res.string.smart_dj_reason_silence
             SmartDjMixReason.PHRASE_ALIGNED -> Res.string.smart_dj_reason_phrase
+            SmartDjMixReason.KEY_MATCH -> Res.string.smart_dj_reason_key_match
+            SmartDjMixReason.KEY_CLASH -> Res.string.smart_dj_reason_key_clash
+            SmartDjMixReason.VOCALS_AVOIDED -> Res.string.smart_dj_reason_vocals
+            SmartDjMixReason.CHORUS_ENTRY -> Res.string.smart_dj_reason_chorus
+            SmartDjMixReason.LOOPED_BUILD -> Res.string.smart_dj_reason_loop
+            SmartDjMixReason.LOUDNESS_MATCHED -> Res.string.smart_dj_reason_loudness
+            SmartDjMixReason.SKIPS_LIVE_ENDING -> Res.string.smart_dj_reason_live_ending
         },
     )
 
@@ -768,3 +825,114 @@ private fun SmartDjSeedSearch(onPick: (SongItem) -> Unit) {
 }
 
 private const val SMART_DJ_SEARCH_RESULTS = 8
+
+@Composable
+private fun smartDjGenreName(genre: SmartDjGenre): String =
+    stringResource(
+        when (genre) {
+            SmartDjGenre.ELECTRONIC -> Res.string.smart_dj_genre_electronic
+            SmartDjGenre.HIP_HOP -> Res.string.smart_dj_genre_hip_hop
+            SmartDjGenre.POP -> Res.string.smart_dj_genre_pop
+            SmartDjGenre.UNSTEADY -> Res.string.smart_dj_genre_unsteady
+            SmartDjGenre.ROCK -> Res.string.smart_dj_genre_rock
+            SmartDjGenre.CHILL -> Res.string.smart_dj_genre_chill
+        },
+    )
+
+/** Switches for the Smart DJ features the user can turn on and off. */
+@Composable
+private fun SmartDjSettingsSection() {
+    var expanded by remember { mutableStateOf(false) }
+    val settings = Settings.shared
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(Res.string.smart_dj_settings), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(Res.string.smart_dj_settings_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    if (expanded) MetrolistIcons.Outlined.KeyboardArrowUp else MetrolistIcons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                )
+            }
+            if (expanded) {
+                SmartDjSwitch(Res.string.smart_dj_opt_genre, Res.string.smart_dj_opt_genre_desc, settings.smartDjGenreRules) {
+                    settings.smartDjGenreRules =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_key, Res.string.smart_dj_opt_key_desc, settings.smartDjKeyMatching) {
+                    settings.smartDjKeyMatching =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_loudness, Res.string.smart_dj_opt_loudness_desc, settings.smartDjLoudnessMatching) {
+                    settings.smartDjLoudnessMatching = it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_vocals, Res.string.smart_dj_opt_vocals_desc, settings.smartDjVocalAvoidance) {
+                    settings.smartDjVocalAvoidance = it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_eq, Res.string.smart_dj_opt_eq_desc, settings.smartDjThreeBandEq) {
+                    settings.smartDjThreeBandEq =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_loop, Res.string.smart_dj_opt_loop_desc, settings.smartDjBuildUpLoop) {
+                    settings.smartDjBuildUpLoop =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_rewind, Res.string.smart_dj_opt_rewind_desc, settings.smartDjRewind) {
+                    settings.smartDjRewind =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_chorus, Res.string.smart_dj_opt_chorus_desc, settings.smartDjChorusEntry) {
+                    settings.smartDjChorusEntry =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_order, Res.string.smart_dj_opt_order_desc, settings.smartDjSmartOrder) {
+                    settings.smartDjSmartOrder =
+                        it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_learning, Res.string.smart_dj_opt_learning_desc, settings.smartDjLearning) {
+                    settings.smartDjLearning =
+                        it
+                }
+                TextButton(onClick = SmartDj.Learning::reset, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Text(stringResource(Res.string.smart_dj_reset_learning))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartDjSwitch(
+    title: StringResource,
+    description: StringResource,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(stringResource(title), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}

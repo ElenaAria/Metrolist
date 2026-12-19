@@ -2069,6 +2069,80 @@
     <string name="smart_dj_menu_on">On · %1$s · Tap to turn off</string>
     <!-- Translators: Description of the Mix now item in the player menu. -->
     <string name="smart_dj_mix_now_desc">Start the next mix right away</string>
+    <!-- Translators: Transition style: the song spins backwards like a rewound record. -->
+    <string name="smart_dj_style_rewind">Rewind</string>
+    <!-- Translators: Reason for a suggested mix: the two keys fit together. -->
+    <string name="smart_dj_reason_key_match">Keys match</string>
+    <!-- Translators: Reason for a suggested mix: the keys clash, so the overlap is short. -->
+    <string name="smart_dj_reason_key_clash">Short overlap for clashing keys</string>
+    <!-- Translators: Reason for a suggested mix: the mix avoids two vocals at once. -->
+    <string name="smart_dj_reason_vocals">Vocals kept apart</string>
+    <!-- Translators: Reason for a suggested mix: the next song enters at its chorus. -->
+    <string name="smart_dj_reason_chorus">Enters at the chorus</string>
+    <!-- Translators: Reason for a suggested mix: the current song loops its last bars instead of its breakdown. -->
+    <string name="smart_dj_reason_loop">Loops the build</string>
+    <!-- Translators: Reason for a suggested mix: the next song enters at the same loudness, then rises. -->
+    <string name="smart_dj_reason_loudness">Loudness matched</string>
+    <!-- Translators: Reason for a suggested mix: a long live ending such as applause is skipped. -->
+    <string name="smart_dj_reason_live_ending">Skips the live ending</string>
+    <!-- Translators: Music family Smart DJ guessed: house, techno, EDM or trance. -->
+    <string name="smart_dj_genre_electronic">Electronic</string>
+    <!-- Translators: Music family Smart DJ guessed: hip-hop or trap. -->
+    <string name="smart_dj_genre_hip_hop">Hip-hop</string>
+    <!-- Translators: Music family Smart DJ guessed: pop or dance pop. -->
+    <string name="smart_dj_genre_pop">Pop</string>
+    <!-- Translators: Music family Smart DJ guessed: music without a steady tempo, such as arabesk or acoustic songs. -->
+    <string name="smart_dj_genre_unsteady">Free tempo</string>
+    <!-- Translators: Music family Smart DJ guessed: rock or metal. -->
+    <string name="smart_dj_genre_rock">Rock</string>
+    <!-- Translators: Music family Smart DJ guessed: R&amp;B, soul, lo-fi or chill. -->
+    <string name="smart_dj_genre_chill">Chill</string>
+    <!-- Translators: Heading of the Smart DJ feature switches. -->
+    <string name="smart_dj_settings">Mix settings</string>
+    <!-- Translators: Description of the Smart DJ feature switches. -->
+    <string name="smart_dj_settings_desc">Choose what Smart DJ does in each mix</string>
+    <!-- Translators: Switch: mix each music family by its own rules. -->
+    <string name="smart_dj_opt_genre">Rules for each genre</string>
+    <!-- Translators: Description of the genre rules switch. -->
+    <string name="smart_dj_opt_genre_desc">Long blends for electronic music, short cuts for hip-hop, soft fades for chill songs</string>
+    <!-- Translators: Switch: harmonic mixing by musical key. -->
+    <string name="smart_dj_opt_key">Key matching</string>
+    <!-- Translators: Description of the key matching switch. -->
+    <string name="smart_dj_opt_key_desc">Keeps clashing keys apart and prefers songs in matching keys</string>
+    <!-- Translators: Switch: the next song enters at the same loudness. -->
+    <string name="smart_dj_opt_loudness">Loudness matching</string>
+    <!-- Translators: Description of the loudness matching switch. -->
+    <string name="smart_dj_opt_loudness_desc">A louder song enters at the current level and rises to its own in steps</string>
+    <!-- Translators: Switch: avoid two vocals at once. -->
+    <string name="smart_dj_opt_vocals">Keep vocals apart</string>
+    <!-- Translators: Description of the vocal switch. -->
+    <string name="smart_dj_opt_vocals_desc">Moves or shortens a mix so two singers do not overlap</string>
+    <!-- Translators: Switch: hand over highs, mids and bass in turn. -->
+    <string name="smart_dj_opt_eq">Three-band EQ</string>
+    <!-- Translators: Description of the three-band EQ switch. -->
+    <string name="smart_dj_opt_eq_desc">Highs first, then mids, then bass, like a DJ mixer</string>
+    <!-- Translators: Switch: loop the last bars before a breakdown. -->
+    <string name="smart_dj_opt_loop">Build-up loop</string>
+    <!-- Translators: Description of the build-up loop switch. -->
+    <string name="smart_dj_opt_loop_desc">Electronic songs loop their last loud bars under the next song</string>
+    <!-- Translators: Switch: allow the rewind transition. -->
+    <string name="smart_dj_opt_rewind">Rewind</string>
+    <!-- Translators: Description of the rewind switch. -->
+    <string name="smart_dj_opt_rewind_desc">Hip-hop mixes can spin the song back before the next one hits</string>
+    <!-- Translators: Switch: start the next song at its chorus. -->
+    <string name="smart_dj_opt_chorus">Enter at the chorus</string>
+    <!-- Translators: Description of the chorus switch. -->
+    <string name="smart_dj_opt_chorus_desc">The next song starts at its chorus instead of its intro</string>
+    <!-- Translators: Switch: reorder upcoming songs for a smooth flow. -->
+    <string name="smart_dj_opt_order">Smooth order</string>
+    <!-- Translators: Description of the smooth order switch. -->
+    <string name="smart_dj_opt_order_desc">Reorders the next songs by tempo, key, energy and genre</string>
+    <!-- Translators: Switch: learn from the user's own choices. -->
+    <string name="smart_dj_opt_learning">Learn from me</string>
+    <!-- Translators: Description of the learning switch. -->
+    <string name="smart_dj_opt_learning_desc">Learns from the styles you pick, the mixes you skip and when you press Mix now</string>
+    <!-- Translators: Button that forgets what Smart DJ learned. -->
+    <string name="smart_dj_reset_learning">Forget what Smart DJ learned</string>
     <!-- Translators: Field label for the server that connects paired devices on different networks in the Device Connect. -->
     <string name="device_connect_relay_title">Remote connection server</string>
     <!-- Translators: Input hint for the remote connection server address in the Device Connect. -->

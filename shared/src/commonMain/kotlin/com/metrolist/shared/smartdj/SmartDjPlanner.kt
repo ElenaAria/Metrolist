@@ -8,6 +8,7 @@
 package com.metrolist.shared.smartdj
 
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToLong
 
 /** How Smart DJ blends two songs. */
@@ -45,6 +46,12 @@ data class SmartDjTransition(
     /** Tempo factor and matched incoming tempo from a mapped plan, when both beat grids are known. */
     val plannedTempo: Double? = null,
     val plannedIncomingBpm: Double? = null,
+    val genre: SmartDjGenre? = null,
+    /** Volume factor for the incoming song during the fade; it rises to 1 in steps afterwards. */
+    val incomingGain: Float = 1f,
+    val loopMs: Long = 0L,
+    val threeBand: Boolean = false,
+    val earlyBassSwap: Boolean = false,
 )
 
 /** Why Smart DJ suggests a mapped transition; shown to the user. */
@@ -66,7 +73,41 @@ enum class SmartDjMixReason {
 
     /** The mix starts on a phrase boundary of the outgoing song. */
     PHRASE_ALIGNED,
+
+    /** The two keys sit next to each other on the Camelot wheel. */
+    KEY_MATCH,
+
+    /** The keys clash, so the overlap stays short. */
+    KEY_CLASH,
+
+    /** The blend was moved or shortened so two vocals do not overlap. */
+    VOCALS_AVOIDED,
+
+    /** The incoming song enters at its chorus. */
+    CHORUS_ENTRY,
+
+    /** The outgoing song loops its last loud bars instead of its breakdown. */
+    LOOPED_BUILD,
+
+    /** The louder incoming song enters at the outgoing level, then rises. */
+    LOUDNESS_MATCHED,
+
+    /** A long live ending, such as applause, is skipped. */
+    SKIPS_LIVE_ENDING,
 }
+
+/** Planning switches from the user's Smart DJ settings, plus what Smart DJ learned. */
+data class SmartDjPlanOptions(
+    val keyMatching: Boolean = true,
+    val vocalAvoidance: Boolean = true,
+    val genreRules: Boolean = true,
+    val buildUpLoop: Boolean = true,
+    val rewind: Boolean = true,
+    val chorusEntry: Boolean = false,
+    val loudnessMatching: Boolean = true,
+    val threeBandEq: Boolean = true,
+    val learning: SmartDjLearningState = SmartDjLearningState(),
+)
 
 /**
  * A transition planned from two song maps: where the fade starts in the outgoing song, how long it
@@ -81,6 +122,17 @@ data class SmartDjMixPlan(
     val tempo: Double?,
     val matchedIncomingBpm: Double?,
     val reasons: List<SmartDjMixReason>,
+    val genre: SmartDjGenre = SmartDjGenre.POP,
+    /** Length of the outgoing loop during the fade, or 0. */
+    val loopMs: Long = 0L,
+    /** Volume factor for the incoming song during the fade; it rises to 1 in steps afterwards. */
+    val incomingGain: Float = 1f,
+    val threeBand: Boolean = false,
+    val earlyBassSwap: Boolean = false,
+    val bassSwap: Boolean = true,
+    val echoOut: Boolean = false,
+    val outgoingKey: SmartDjKey? = null,
+    val incomingKey: SmartDjKey? = null,
 )
 
 object SmartDjPlanner {
@@ -100,6 +152,16 @@ object SmartDjPlanner {
     const val CUT_MS = 800L
     const val CUT_PREROLL_MS = 1_500L
     private const val DEFAULT_BEAT_MS = 500.0
+    const val REWIND_MS = 1_400L
+    const val MIN_KEY_CONFIDENCE = 0.3f
+    private const val KEY_CLASH_DISTANCE = 3
+    private const val LIVE_ENDING_MS = 25_000L
+    private const val LIVE_ENDING_KEEP_MS = 4_000L
+    private const val CHILL_FADE_MS = 24_000L
+    private const val UNSTEADY_FADE_MS = 8_000L
+    private const val MAX_LONG_FADE_MS = 40_000L
+    private const val VOCAL_CLASH_DB = 3f
+    private const val MIN_LOUDNESS_GAIN = 0.5f
 
     private fun confidentBpm(profile: SmartDjTrackProfile?): Double? = profile?.bpm?.takeIf { profile.confidence >= MIN_CONFIDENCE }
 
@@ -134,6 +196,7 @@ object SmartDjPlanner {
             SmartDjTransitionStyle.ECHO_OUT -> beatsMs(8, bpm, 5_000L).coerceIn(MIN_FADE_MS, 8_000L)
             SmartDjTransitionStyle.VINYL_STOP -> VINYL_STOP_MS
             SmartDjTransitionStyle.CUT -> CUT_MS
+            SmartDjTransitionStyle.REWIND -> REWIND_MS
         }
     }
 
@@ -143,7 +206,7 @@ object SmartDjPlanner {
         mode: SmartDjMixMode,
     ): Long =
         when {
-            style == SmartDjTransitionStyle.CUT -> CUT_PREROLL_MS
+            style == SmartDjTransitionStyle.CUT || style == SmartDjTransitionStyle.REWIND -> CUT_PREROLL_MS
 
             mode == SmartDjMixMode.BEATMATCH &&
                 (style == SmartDjTransitionStyle.BLEND || style == SmartDjTransitionStyle.FILTER_SWEEP) -> BEATMATCH_PREROLL_MS
@@ -155,6 +218,7 @@ object SmartDjPlanner {
         when (style) {
             SmartDjTransitionStyle.VINYL_STOP -> VINYL_STOP_MS
             SmartDjTransitionStyle.CUT -> CUT_MS
+            SmartDjTransitionStyle.REWIND -> REWIND_MS
             else -> MIN_FADE_MS
         }
 
@@ -252,6 +316,7 @@ object SmartDjPlanner {
                                 SmartDjTransitionStyle.BLEND -> 4.0
                                 SmartDjTransitionStyle.FILTER_SWEEP -> 3.0
                                 SmartDjTransitionStyle.CUT -> 1.5
+                                SmartDjTransitionStyle.REWIND -> 0.4
                                 SmartDjTransitionStyle.ECHO_OUT -> 1.0
                                 SmartDjTransitionStyle.VINYL_STOP -> 0.4
                             }
@@ -264,6 +329,7 @@ object SmartDjPlanner {
                                 SmartDjTransitionStyle.FILTER_SWEEP -> 1.5
                                 SmartDjTransitionStyle.BLEND -> 1.0
                                 SmartDjTransitionStyle.CUT -> 0.3
+                                SmartDjTransitionStyle.REWIND -> 0.8
                             }
                         }
 
@@ -274,6 +340,7 @@ object SmartDjPlanner {
                                 SmartDjTransitionStyle.ECHO_OUT -> 1.5
                                 SmartDjTransitionStyle.VINYL_STOP -> 0.7
                                 SmartDjTransitionStyle.CUT -> 0.5
+                                SmartDjTransitionStyle.REWIND -> 0.3
                             }
                         }
                     }
@@ -296,10 +363,10 @@ object SmartDjPlanner {
     }
 
     /**
-     * Plans the best transition between two mapped songs. The fade starts on a phrase boundary near the
-     * outgoing outro; a long incoming intro is laid over that outro so the incoming song's full energy
-     * arrives as the outgoing one ends, a cut lands on the incoming drop, and far-apart tempos get a
-     * style that hides the change.
+     * Plans the best transition between two mapped songs, following the genre family's rules: long
+     * phrase-aligned blends for electronic music, short cuts and rewinds for hip-hop, blends for pop,
+     * effects that hide the change for unsteady tempos, cuts on the beat for rock and long soft fades for
+     * chill music. Keys, vocals, loudness and what Smart DJ learned from the user refine the plan.
      */
     fun bestTransition(
         mode: SmartDjMixMode,
@@ -308,92 +375,161 @@ object SmartDjPlanner {
         override: SmartDjTransitionStyle?,
         recent: List<SmartDjTransitionStyle>,
         roll: Double,
+        options: SmartDjPlanOptions = SmartDjPlanOptions(),
     ): SmartDjMixPlan {
         val reasons = mutableListOf<SmartDjMixReason>()
-        val outgoingBpm = outgoing.bpm.takeIf { outgoing.hasGrid }
-        val incomingBpm = incoming.bpm.takeIf { incoming.hasGrid }
+        val genre =
+            when {
+                !options.genreRules -> SmartDjGenre.POP
+                outgoing.genre == SmartDjGenre.UNSTEADY || incoming.genre == SmartDjGenre.UNSTEADY -> SmartDjGenre.UNSTEADY
+                else -> outgoing.genre
+            }
+        val rules = genre.rules
+        val steady = genre != SmartDjGenre.UNSTEADY && outgoing.hasGrid
+        val outgoingBpm = outgoing.bpm.takeIf { steady }
+        val incomingBpm = incoming.bpm.takeIf { incoming.hasGrid && genre != SmartDjGenre.UNSTEADY }
         val match = if (outgoingBpm != null && incomingBpm != null) tempoMatch(outgoingBpm, incomingBpm) else null
         val farApart = outgoingBpm != null && incomingBpm != null && match == null
-        val beatMs = outgoing.beatPeriodMs.takeIf { outgoing.hasGrid } ?: DEFAULT_BEAT_MS
+        val beatMs = outgoing.beatPeriodMs.takeIf { steady } ?: DEFAULT_BEAT_MS
         val introMs = (incoming.introEndMs - incoming.firstAudioMs).coerceAtLeast(0L)
-        val outroMs = (outgoing.lastAudioMs - outgoing.outroStartMs).coerceAtLeast(0L)
-        val lastRecent = recent.lastOrNull()
-        val shortOutro = outroMs < 16 * beatMs
-        val style =
-            override ?: when {
-                farApart && lastRecent != SmartDjTransitionStyle.ECHO_OUT && (shortOutro || roll < 0.6) -> SmartDjTransitionStyle.ECHO_OUT
-                farApart && lastRecent != SmartDjTransitionStyle.VINYL_STOP -> SmartDjTransitionStyle.VINYL_STOP
-                farApart -> SmartDjTransitionStyle.FILTER_SWEEP
-                incoming.dropMs != null && roll < 0.25 && lastRecent != SmartDjTransitionStyle.CUT -> SmartDjTransitionStyle.CUT
-                introMs >= 8 * beatMs -> SmartDjTransitionStyle.BLEND
-                lastRecent == SmartDjTransitionStyle.FILTER_SWEEP -> SmartDjTransitionStyle.BLEND
-                else -> SmartDjTransitionStyle.FILTER_SWEEP
+
+        // Long applause, feedback or room tone after the outro counts as the end of the song.
+        var lastAudio = outgoing.lastAudioMs
+        val liveTakes = genre == SmartDjGenre.ROCK || genre == SmartDjGenre.UNSTEADY
+        if (liveTakes && lastAudio - outgoing.outroStartMs > LIVE_ENDING_MS) {
+            lastAudio = outgoing.outroStartMs + LIVE_ENDING_KEEP_MS
+            reasons += SmartDjMixReason.SKIPS_LIVE_ENDING
+        }
+        val outroMs = (lastAudio - outgoing.outroStartMs).coerceAtLeast(0L)
+
+        val keys =
+            if (options.keyMatching) {
+                val a = outgoing.key.takeIf { outgoing.keyConfidence >= MIN_KEY_CONFIDENCE }
+                val b = incoming.key.takeIf { incoming.keyConfidence >= MIN_KEY_CONFIDENCE }
+                if (a != null && b != null) a.distanceTo(b) else null
+            } else {
+                null
             }
+        val keyClash = keys != null && keys >= KEY_CLASH_DISTANCE
+        if (keys != null && keys <= 1) reasons += SmartDjMixReason.KEY_MATCH
+        if (keyClash) reasons += SmartDjMixReason.KEY_CLASH
+
+        val style =
+            override ?: chooseMappedStyle(genre, rules, farApart, keyClash, incoming, introMs, outroMs, beatMs, recent, roll, options)
         if (farApart) reasons += SmartDjMixReason.TEMPO_FAR
 
-        val fadeMs =
+        // Fade length from the genre's beat range, the incoming intro and the learned preference.
+        val scale = options.learning.fadeScale
+        var fadeMs =
             when (style) {
                 SmartDjTransitionStyle.BLEND -> {
-                    // As many whole 8-beat bars of the incoming intro as fit, 16 to 32 beats.
-                    val introBeats = ((introMs / beatMs) / 8).toInt() * 8
-                    (introBeats.coerceIn(16, 32) * beatMs).roundToLong()
+                    when {
+                        rules.maxBlendBeats == 0 -> {
+                            (if (genre == SmartDjGenre.CHILL) CHILL_FADE_MS else UNSTEADY_FADE_MS).toDouble()
+                        }
+
+                        else -> {
+                            // As many whole 8-beat bars of the incoming intro as the genre allows.
+                            val introBeats = ((introMs / beatMs) / 8).toInt() * 8
+                            var beats = introBeats.coerceIn(rules.minBlendBeats.coerceAtLeast(4), rules.maxBlendBeats)
+                            // Clashing keys overlap only briefly.
+                            if (keyClash) beats = minOf(beats, 8)
+                            beats * beatMs
+                        }
+                    } * scale
                 }
 
                 SmartDjTransitionStyle.FILTER_SWEEP -> {
-                    (16 * beatMs).roundToLong()
+                    (if (isTrance(outgoing, genre)) 32 else 16) * beatMs * scale
                 }
 
                 SmartDjTransitionStyle.ECHO_OUT -> {
-                    (8 * beatMs).roundToLong()
+                    8 * beatMs
                 }
 
                 SmartDjTransitionStyle.VINYL_STOP -> {
-                    VINYL_STOP_MS
+                    VINYL_STOP_MS.toDouble()
                 }
 
                 SmartDjTransitionStyle.CUT -> {
-                    CUT_MS
+                    CUT_MS.toDouble()
                 }
-            }.coerceIn(minFadeMs(style), MAX_FADE_MS)
 
-        // The fade starts on the phrase boundary at or before the outro, and must end before the trailing silence.
+                SmartDjTransitionStyle.REWIND -> {
+                    REWIND_MS.toDouble()
+                }
+            }.roundToLong().coerceIn(minFadeMs(style), MAX_LONG_FADE_MS)
+        if (steady && style == SmartDjTransitionStyle.BLEND && rules.maxBlendBeats > 0) {
+            // Whole bars of four beats.
+            fadeMs = ((fadeMs / (4 * beatMs)).roundToLong().coerceAtLeast(1) * 4 * beatMs).roundToLong()
+        }
+
+        // Where the fade starts in the outgoing song.
+        val latestStart = (lastAudio - fadeMs).coerceAtLeast(0L)
         val phraseBeats = if (outgoing.durationMs > 150_000L) 32 else 16
-        val latestStart = (outgoing.lastAudioMs - fadeMs).coerceAtLeast(0L)
-        // A long, DJ-friendly outro carries the whole fade; otherwise the fade takes the last loud phrase.
-        val snapMode = if (outroMs >= fadeMs) SmartDjSongMap.SnapMode.NEAREST else SmartDjSongMap.SnapMode.FLOOR
-        var mixOut = outgoing.snap(outgoing.outroStartMs, phraseBeats, snapMode)
-        if (mixOut > latestStart || mixOut < outgoing.durationMs * 2 / 5) {
-            mixOut = outgoing.snap(latestStart, 1, SmartDjSongMap.SnapMode.FLOOR).coerceAtMost(latestStart)
-        } else if (outgoing.hasGrid) {
-            reasons += SmartDjMixReason.PHRASE_ALIGNED
+        var loopMs = 0L
+        var mixOut: Long
+        if (genre == SmartDjGenre.UNSTEADY || !steady) {
+            // No trustworthy grid: mix at the quietest moment of the last 40 seconds that still fits.
+            mixOut = quietestMoment(outgoing, (latestStart - 40_000L).coerceAtLeast(outgoing.durationMs / 2), latestStart)
+        } else {
+            val snapMode = if (outroMs >= fadeMs) SmartDjSongMap.SnapMode.NEAREST else SmartDjSongMap.SnapMode.FLOOR
+            mixOut = outgoing.snap(outgoing.outroStartMs, phraseBeats, snapMode)
+            // A breakdown outro under a long blend: loop the last loud four bars instead of playing it.
+            val breakdown = outroMs >= 16 * beatMs && genre == SmartDjGenre.ELECTRONIC
+            if (options.buildUpLoop && breakdown && style == SmartDjTransitionStyle.BLEND) {
+                mixOut = outgoing.snap((outgoing.outroStartMs - 16 * beatMs).toLong(), 16, SmartDjSongMap.SnapMode.FLOOR)
+                loopMs = (16 * beatMs).roundToLong()
+                reasons += SmartDjMixReason.LOOPED_BUILD
+            }
+            if (mixOut > latestStart || mixOut < outgoing.durationMs * 2 / 5) {
+                mixOut = outgoing.snap(latestStart, 1, SmartDjSongMap.SnapMode.FLOOR).coerceAtMost(latestStart)
+                loopMs = 0L
+            } else {
+                reasons += SmartDjMixReason.PHRASE_ALIGNED
+            }
         }
-        if (outgoing.durationMs - outgoing.lastAudioMs >= 2_000L || incoming.firstAudioMs >= 1_000L) {
-            reasons += SmartDjMixReason.SKIPS_SILENCE
+        // The user tends to mix earlier than planned: follow them, phrase by phrase.
+        val bias = options.learning.mixOutBiasMs
+        if (bias > 0L && loopMs == 0L) {
+            val shifted = (mixOut - bias).coerceAtLeast(outgoing.durationMs * 2 / 5)
+            mixOut = if (steady) outgoing.snap(shifted, 8, SmartDjSongMap.SnapMode.NEAREST) else shifted
         }
+        if (outgoing.durationMs - lastAudio >= 2_000L || incoming.firstAudioMs >= 1_000L) reasons += SmartDjMixReason.SKIPS_SILENCE
 
-        val tempo = if (mode == SmartDjMixMode.BEATMATCH) match?.first else null
-        // Incoming media time that passes during the fade, at the matched tempo.
+        val tempo =
+            if (mode == SmartDjMixMode.BEATMATCH && rules.beatmatch &&
+                style != SmartDjTransitionStyle.REWIND
+            ) {
+                match?.first
+            } else {
+                null
+            }
         val incomingFadeMs = (fadeMs * (tempo ?: 1.0)).roundToLong()
-        val cueIn =
+        var cueIn =
             when (style) {
                 SmartDjTransitionStyle.BLEND -> {
                     if (introMs >= incomingFadeMs / 2) reasons += SmartDjMixReason.INTRO_OVER_OUTRO
                     maxOf(incoming.firstAudioMs, incoming.introEndMs - incomingFadeMs)
                 }
 
-                SmartDjTransitionStyle.CUT -> {
+                SmartDjTransitionStyle.CUT, SmartDjTransitionStyle.REWIND -> {
                     val drop = incoming.dropMs
+                    // The switch lands at the middle of a cut and right after a rewind.
+                    val landing = if (style == SmartDjTransitionStyle.CUT) incomingFadeMs / 2 else (incomingFadeMs * 0.55).roundToLong()
                     if (drop != null) {
                         reasons += SmartDjMixReason.DROP_ON_CUT
-                        (drop - incomingFadeMs / 2).coerceAtLeast(0L)
+                        (drop - landing).coerceAtLeast(0L)
                     } else {
-                        incoming.firstAudioMs
+                        (incoming.introEndMs - landing).coerceAtLeast(incoming.firstAudioMs)
                     }
                 }
 
                 SmartDjTransitionStyle.VINYL_STOP -> {
-                    val impact = incoming.dropMs ?: incoming.introEndMs
-                    maxOf(incoming.firstAudioMs, impact - incomingFadeMs / 2)
+                    maxOf(
+                        incoming.firstAudioMs,
+                        (incoming.dropMs ?: incoming.introEndMs) - incomingFadeMs / 2,
+                    )
                 }
 
                 SmartDjTransitionStyle.ECHO_OUT -> {
@@ -403,7 +539,43 @@ object SmartDjPlanner {
                 SmartDjTransitionStyle.FILTER_SWEEP -> {
                     incoming.firstAudioMs
                 }
-            }.let { incoming.snap(it, 1) }.coerceIn(0L, (incoming.durationMs - fadeMs).coerceAtLeast(0L))
+            }
+        // Entering at the chorus, when the user enables it: always for hip-hop, otherwise for short styles.
+        val chorus = incoming.chorusMs
+        if (options.chorusEntry && chorus != null && (genre == SmartDjGenre.HIP_HOP || style != SmartDjTransitionStyle.BLEND)) {
+            cueIn = (chorus - incomingFadeMs / 2).coerceAtLeast(0L)
+            reasons += SmartDjMixReason.CHORUS_ENTRY
+        }
+        if (incoming.steadyGrid && genre != SmartDjGenre.UNSTEADY) cueIn = incoming.snap(cueIn, 1)
+        cueIn = cueIn.coerceIn(0L, (incoming.durationMs - fadeMs).coerceAtLeast(0L))
+
+        // Two singers at once sound like a mistake: move by a phrase or shorten the overlap.
+        if (options.vocalAvoidance && style == SmartDjTransitionStyle.BLEND && outgoing.vocalDb.isNotEmpty() &&
+            incoming.vocalDb.isNotEmpty()
+        ) {
+            val clash = vocalClash(outgoing, incoming, mixOut, cueIn, fadeMs)
+            if (clash > VOCAL_CLASH_DB) {
+                val phrase = (8 * beatMs).roundToLong()
+                val alternatives = listOf(mixOut - phrase, mixOut + phrase).filter { it in outgoing.durationMs * 2 / 5..latestStart }
+                val better = alternatives.minByOrNull { vocalClash(outgoing, incoming, it, cueIn, fadeMs) }
+                if (better != null && vocalClash(outgoing, incoming, better, cueIn, fadeMs) < clash - 1f) {
+                    mixOut = better
+                } else if (steady) {
+                    fadeMs = minOf(fadeMs, (8 * beatMs).roundToLong()).coerceAtLeast(MIN_FADE_MS)
+                }
+                reasons += SmartDjMixReason.VOCALS_AVOIDED
+            }
+        }
+
+        // Louder incoming songs enter at the outgoing level and rise to their own afterwards.
+        val gain =
+            if (options.loudnessMatching) {
+                val difference = outgoing.typicalEnergyDb - incoming.typicalEnergyDb
+                10.0.pow(difference / 20.0).toFloat().coerceIn(MIN_LOUDNESS_GAIN, 1f)
+            } else {
+                1f
+            }
+        if (gain < 0.97f) reasons += SmartDjMixReason.LOUDNESS_MATCHED
         if (tempo != null) reasons += SmartDjMixReason.TEMPO_MATCHED
         return SmartDjMixPlan(
             style = style,
@@ -413,7 +585,171 @@ object SmartDjPlanner {
             tempo = tempo,
             matchedIncomingBpm = match?.second,
             reasons = reasons.distinct(),
+            genre = genre,
+            loopMs = loopMs,
+            incomingGain = gain,
+            threeBand = options.threeBandEq && style == SmartDjTransitionStyle.BLEND && genre != SmartDjGenre.CHILL,
+            earlyBassSwap = rules.earlyBassSwap,
+            bassSwap = style == SmartDjTransitionStyle.BLEND && genre != SmartDjGenre.CHILL,
+            echoOut = style == SmartDjTransitionStyle.BLEND && genre == SmartDjGenre.POP,
+            outgoingKey = outgoing.key.takeIf { outgoing.keyConfidence >= MIN_KEY_CONFIDENCE },
+            incomingKey = incoming.key.takeIf { incoming.keyConfidence >= MIN_KEY_CONFIDENCE },
         )
+    }
+
+    private fun isTrance(
+        map: SmartDjSongMap,
+        genre: SmartDjGenre,
+    ): Boolean = genre == SmartDjGenre.ELECTRONIC && (map.bpm ?: 0.0) in 128.0..145.0 && map.onsetDensity < 1.8f
+
+    private fun chooseMappedStyle(
+        genre: SmartDjGenre,
+        rules: SmartDjGenreRules,
+        farApart: Boolean,
+        keyClash: Boolean,
+        incoming: SmartDjSongMap,
+        introMs: Long,
+        outroMs: Long,
+        beatMs: Double,
+        recent: List<SmartDjTransitionStyle>,
+        roll: Double,
+        options: SmartDjPlanOptions,
+    ): SmartDjTransitionStyle {
+        val base: Map<SmartDjTransitionStyle, Double> =
+            when (genre) {
+                SmartDjGenre.ELECTRONIC -> {
+                    if (farApart) {
+                        mapOf(
+                            SmartDjTransitionStyle.ECHO_OUT to 3.0,
+                            SmartDjTransitionStyle.FILTER_SWEEP to 2.0,
+                            SmartDjTransitionStyle.VINYL_STOP to 1.0,
+                        )
+                    } else {
+                        mapOf(
+                            SmartDjTransitionStyle.BLEND to 5.0,
+                            SmartDjTransitionStyle.FILTER_SWEEP to 2.5,
+                            SmartDjTransitionStyle.CUT to 0.6,
+                        )
+                    }
+                }
+
+                SmartDjGenre.HIP_HOP -> {
+                    mapOf(
+                        SmartDjTransitionStyle.CUT to 3.0,
+                        SmartDjTransitionStyle.REWIND to 2.0,
+                        SmartDjTransitionStyle.ECHO_OUT to 1.5,
+                        SmartDjTransitionStyle.BLEND to 0.7,
+                    )
+                }
+
+                SmartDjGenre.POP -> {
+                    if (farApart) {
+                        mapOf(
+                            SmartDjTransitionStyle.ECHO_OUT to 3.0,
+                            SmartDjTransitionStyle.BLEND to 1.5,
+                            SmartDjTransitionStyle.VINYL_STOP to 0.6,
+                        )
+                    } else {
+                        mapOf(
+                            SmartDjTransitionStyle.BLEND to 4.0,
+                            SmartDjTransitionStyle.FILTER_SWEEP to 1.5,
+                            SmartDjTransitionStyle.ECHO_OUT to 1.0,
+                        )
+                    }
+                }
+
+                SmartDjGenre.UNSTEADY -> {
+                    mapOf(SmartDjTransitionStyle.ECHO_OUT to 3.0, SmartDjTransitionStyle.BLEND to 2.0)
+                }
+
+                SmartDjGenre.ROCK -> {
+                    mapOf(
+                        SmartDjTransitionStyle.CUT to 3.0,
+                        SmartDjTransitionStyle.BLEND to 1.5,
+                        SmartDjTransitionStyle.ECHO_OUT to 1.0,
+                    )
+                }
+
+                SmartDjGenre.CHILL -> {
+                    mapOf(SmartDjTransitionStyle.BLEND to 5.0, SmartDjTransitionStyle.FILTER_SWEEP to 0.8)
+                }
+            }
+        val last = recent.lastOrNull()
+        val weights =
+            base
+                .filterKeys { it != SmartDjTransitionStyle.REWIND || options.rewind }
+                .mapValues { (style, weight) ->
+                    var w = weight * options.learning.weight(genre, style)
+                    // A blend needs room: a short intro and outro favour the other styles.
+                    if (style == SmartDjTransitionStyle.BLEND && rules.maxBlendBeats > 0 && introMs < 8 * beatMs &&
+                        outroMs < 8 * beatMs
+                    ) {
+                        w *= 0.4
+                    }
+                    if (style == SmartDjTransitionStyle.CUT && incoming.dropMs != null) w *= 1.4
+                    if (keyClash && style == SmartDjTransitionStyle.BLEND) w *= 0.5
+                    if (style == last && style != SmartDjTransitionStyle.BLEND) w *= 0.15
+                    w
+                }
+        val total = weights.values.sum()
+        if (total <= 0.0) return rules.preferred
+        var target = roll.coerceIn(0.0, 0.999999) * total
+        for ((style, weight) in weights) {
+            target -= weight
+            if (target < 0) return style
+        }
+        return rules.preferred
+    }
+
+    /** The second with the lowest loudness in [from]..[to], for songs without a reliable grid. */
+    private fun quietestMoment(
+        map: SmartDjSongMap,
+        from: Long,
+        to: Long,
+    ): Long {
+        if (map.energyDb.isEmpty() || to <= from) return to.coerceAtLeast(0L)
+        val first = (from / 1000).toInt().coerceIn(0, map.energyDb.lastIndex)
+        val last = (to / 1000).toInt().coerceIn(first, map.energyDb.lastIndex)
+        val second = (first..last).minBy { map.energyDb[it] }
+        return (second * 1000L).coerceAtMost(to)
+    }
+
+    /** Vocal overlap of a blend: both songs' vocal scores during the fade, in dB above their medians. */
+    private fun vocalClash(
+        outgoing: SmartDjSongMap,
+        incoming: SmartDjSongMap,
+        mixOut: Long,
+        cueIn: Long,
+        fadeMs: Long,
+    ): Float {
+        val a = outgoing.vocalBetween(mixOut, mixOut + fadeMs)
+        val b = incoming.vocalBetween(cueIn, cueIn + fadeMs)
+        return minOf(a, b)
+    }
+
+    /**
+     * Orders upcoming songs so each step is smooth: [first] stays first, and every next song is the
+     * known one with the lowest step cost from the one before. Songs without a profile keep their order
+     * after the known ones.
+     */
+    fun <T> orderForFlow(
+        first: SmartDjSongProfile?,
+        songs: List<T>,
+        profileOf: (T) -> SmartDjSongProfile?,
+        useKey: Boolean,
+    ): List<T> {
+        val known = songs.filter { profileOf(it) != null }.toMutableList()
+        val unknown = songs.filter { profileOf(it) == null }
+        val ordered = mutableListOf<T>()
+        var previous = first
+        while (known.isNotEmpty()) {
+            val next =
+                previous?.let { from -> known.minBy { from.stepCost(checkNotNull(profileOf(it)), useKey) } } ?: known.first()
+            known.remove(next)
+            ordered += next
+            previous = profileOf(next)
+        }
+        return ordered + unknown
     }
 
     /**

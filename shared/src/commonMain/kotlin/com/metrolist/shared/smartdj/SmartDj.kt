@@ -205,8 +205,89 @@ object SmartDj {
                 while (maps.size > MAX_ENTRIES) maps.remove(maps.keys.first())
             }
             map.bpm?.takeIf { map.hasGrid }?.let { Tempos.record(videoId, it) }
+            Profiles.record(videoId, SmartDjSongProfile.from(map))
         }
     }
+
+    /** Compact profiles of analyzed songs, kept between sessions for queue ordering. */
+    object Profiles {
+        private const val MAX_ENTRIES = 800
+        private val lock = SynchronizedObject()
+        private val profiles = linkedMapOf<String, SmartDjSongProfile>()
+        private var loaded = false
+
+        fun get(videoId: String): SmartDjSongProfile? =
+            synchronized(lock) {
+                load()
+                profiles[videoId]
+            }
+
+        fun record(
+            videoId: String,
+            profile: SmartDjSongProfile,
+        ) {
+            if (videoId.isBlank() || videoId.contains('=') || videoId.contains(';')) return
+            synchronized(lock) {
+                load()
+                profiles.remove(videoId)
+                profiles[videoId] = profile
+                while (profiles.size > MAX_ENTRIES) profiles.remove(profiles.keys.first())
+                Settings.shared.smartDjProfileCache = profiles.entries.joinToString(";") { (id, value) -> "$id=${value.encode()}" }
+            }
+        }
+
+        private fun load() {
+            if (loaded) return
+            loaded = true
+            Settings.shared.smartDjProfileCache.split(';').forEach { entry ->
+                val id = entry.substringBefore('=', "")
+                val profile = SmartDjSongProfile.decode(entry.substringAfter('=', ""))
+                if (id.isNotBlank() && profile != null) profiles[id] = profile
+            }
+        }
+    }
+
+    /** What Smart DJ learned from the user's corrections; changes only while learning is enabled. */
+    object Learning {
+        private val lock = SynchronizedObject()
+        private var cached: SmartDjLearningState? = null
+
+        val state: SmartDjLearningState
+            get() =
+                synchronized(lock) {
+                    cached ?: SmartDjLearningState.decode(Settings.shared.smartDjLearningState).also { cached = it }
+                }
+
+        fun update(change: (SmartDjLearningState) -> SmartDjLearningState) {
+            if (!Settings.shared.smartDjLearning) return
+            synchronized(lock) {
+                val next = change(cached ?: SmartDjLearningState.decode(Settings.shared.smartDjLearningState))
+                cached = next
+                Settings.shared.smartDjLearningState = next.encode()
+            }
+        }
+
+        fun reset() {
+            synchronized(lock) {
+                cached = SmartDjLearningState()
+                Settings.shared.smartDjLearningState = ""
+            }
+        }
+    }
+
+    /** The planning options the user's Smart DJ settings select. */
+    fun planOptions(): SmartDjPlanOptions =
+        SmartDjPlanOptions(
+            keyMatching = Settings.shared.smartDjKeyMatching,
+            vocalAvoidance = Settings.shared.smartDjVocalAvoidance,
+            genreRules = Settings.shared.smartDjGenreRules,
+            buildUpLoop = Settings.shared.smartDjBuildUpLoop,
+            rewind = Settings.shared.smartDjRewind,
+            chorusEntry = Settings.shared.smartDjChorusEntry,
+            loudnessMatching = Settings.shared.smartDjLoudnessMatching,
+            threeBandEq = Settings.shared.smartDjThreeBandEq,
+            learning = if (Settings.shared.smartDjLearning) Learning.state else SmartDjLearningState(),
+        )
 
     /** Tempos learned while songs played, so playlist ordering and choices can use them later. */
     object Tempos {

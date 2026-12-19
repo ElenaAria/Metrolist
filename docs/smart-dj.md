@@ -56,6 +56,35 @@ The live panel shows the suggested style, the out and in points, the length, bot
 
 The Smart DJ screen has a song search. Picking a result starts a session with recommendations that follow that song, as **Start from this song** does for the song that is playing.
 
+## Genres, keys and refinements
+
+`SmartDjSongAnalyzer` also measures a song's key, vocal sections, bass share, onset density, tempo stability and chorus. `SmartDjKeyDetector` builds a chromagram with Goertzel filters over C3..B6 on every other 4096-sample frame at about 11 kHz and picks the best Krumhansl-Kessler key; keys are compared on the Camelot wheel. Vocals are guessed from the mid band (300 Hz..3.4 kHz): its share of the song and how much it flickers within each second, against the song's medians. Tempo stability is the share of six windows whose local tempo agrees within 1.5 %.
+
+`SmartDjGenre.classify` guesses a family from those features. It is a mixing hint, not a catalogue label:
+
+| Family | Guess | Rules |
+| --- | --- | --- |
+| Electronic | Steady 115..152 BPM, confident grid, sparse onsets | Blends of 32 to 64 beats, phrase alignment, build-up loop, 32-beat filter sweeps for trance-like songs |
+| Hip-hop | Heavy bass at 70..100 BPM, or half-time 130..175 | 4 to 8 beats, cuts, rewinds and echo-outs, early bass swap so 808s never overlap, optional chorus entry |
+| Pop | Steady tempo without the other traits | 16-beat blends with echo-out |
+| Free tempo | Tempo stability under 0.67 | No beatmatching, echo-outs or 8-second fades at the quietest moment of the last 40 seconds |
+| Rock | Dense onsets without heavy bass | Cuts on the beat or short blends, long live endings skipped |
+| Chill | Slow and sparse | 24-second fades without bass swap, echo or three-band EQ |
+
+On top of the family rules:
+
+- **Key matching** reports matching keys and keeps clashing keys (three or more Camelot steps apart) to 8-beat overlaps.
+- **Vocal avoidance** moves a blend by 8 beats, or shortens it, when both songs' vocal scores during the fade exceed 3 dB.
+- **Loudness matching** starts a louder incoming song at the outgoing level (down to half the volume) and raises it to its own level in ten steps over ten seconds after the mix.
+- **Three-band EQ** brings the incoming highs in first (high shelf at 3 kHz from -15 dB), then the mids (bell at 1 kHz from -12 dB), while the bass swap trades the lows; the outgoing song gives them up in the same order.
+- **Build-up loop** captures the outgoing song's last loud four bars before a breakdown outro and repeats them under the incoming intro.
+- **Rewind** plays the outgoing song's last seconds backwards, faster and faster, and the incoming song hits right after.
+- **Chorus entry**, off by default, cues the incoming song at its chorus.
+- **Smooth order** reorders up to six songs after the prepared next one by tempo, key, energy and genre, using the profiles of songs analyzed before. Songs Smart DJ has not analyzed keep their order.
+- **Learning** raises a style's weight for a genre when the user picks it and lowers it when the user skips out of the mix or within 15 seconds after it; it follows a third of how much earlier the user presses **Mix now** than planned, up to 30 seconds, and shortens or lengthens fades when the user drives the crossfader much faster or slower than planned.
+
+Each feature has a switch under **Mix settings** on the Smart DJ screen, and learning can be reset there.
+
 ## Transition styles
 
 Each transition has a style. `SmartDjPlanner.chooseStyle` picks one from the tempos of the two songs, using a tempo learned earlier for the incoming song when there is one, and makes styles used in the last transitions less likely. The user can pick the style of the next transition on the live panel instead.
@@ -67,6 +96,7 @@ Each transition has a style. `SmartDjPlanner.chooseStyle` picks one from the tem
 | Echo out | 8 beats, 3 to 8 s | The outgoing deck closes its dry signal and leaves a damped echo with 0.55 feedback; the player stays up so the repeats ring out |
 | Vinyl stop | 2.5 s | The outgoing song slows to 15 % with its pitch falling, like a platter stopping, then the incoming song drops in |
 | Cut | 0.8 s | After a 1.5 s muted preroll, the switch lands on a beat of the outgoing song |
+| Rewind | 1.4 s | The outgoing deck plays its last seconds backwards, speeding up to 8 times, and the incoming song hits after it |
 
 Matching tempos favour blends and sweeps; tempos more than 8 % apart favour echo-out and vinyl stops, which hide the change. Beatmatching applies to blends and filter sweeps in Beatmatch mode.
 

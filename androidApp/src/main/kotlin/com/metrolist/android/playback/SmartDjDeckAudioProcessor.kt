@@ -39,6 +39,12 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
 
     @Volatile var style = SmartDjTransitionStyle.BLEND
 
+    @Volatile var threeBand = false
+
+    @Volatile var earlyBassSwap = false
+
+    @Volatile var loopMs = 0L
+
     @Volatile private var flushPositionUs = 0L
 
     /** The latest analysis, or null while this deck has not heard audio in a Smart DJ session. */
@@ -50,7 +56,13 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         bassSwap: Boolean,
         echoOut: Boolean,
         style: SmartDjTransitionStyle = SmartDjTransitionStyle.BLEND,
+        threeBand: Boolean = false,
+        earlyBassSwap: Boolean = false,
+        loopMs: Long = 0L,
     ) {
+        this.threeBand = threeBand
+        this.earlyBassSwap = earlyBassSwap
+        this.loopMs = loopMs
         this.style = style
         this.bassSwap = bassSwap
         this.echoOut = echoOut
@@ -61,6 +73,7 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
     fun release() {
         role = SmartDjDeckRole.SOLO
         progress = 0f
+        loopMs = 0L
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -86,7 +99,18 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         val chain = effects
         val control =
             if (SmartDj.isActive || role != SmartDjDeckRole.SOLO) {
-                SmartDjDeckControl(role, progress, style, bassSwap, echoOut, SmartDj.userFilter, SmartDj.userEcho)
+                SmartDjDeckControl(
+                    role = role,
+                    progress = progress,
+                    style = style,
+                    bassSwap = bassSwap,
+                    echoOut = echoOut,
+                    userFilter = SmartDj.userFilter,
+                    userEcho = SmartDj.userEcho,
+                    threeBand = threeBand,
+                    earlyBassSwap = earlyBassSwap,
+                    loopMs = loopMs,
+                )
             } else {
                 SmartDjDeckControl.Idle
             }
@@ -100,7 +124,11 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         val count = size / 2
         if (samples.size < count) samples = ShortArray(count)
         inputBuffer.asShortBuffer().get(samples, 0, count)
-        if (analyzing) analyzer?.accept(samples, count)
+        if (analyzing) {
+            analyzer?.accept(samples, count)
+            // Keeps the newest seconds for a rewind.
+            chain?.record(samples, count)
+        }
         if (!shaping) {
             pendingInput = inputBuffer
             pendingOutput = inputBuffer.duplicate().order(inputBuffer.order())
