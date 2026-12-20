@@ -117,3 +117,9 @@ The decks apply the filter and the echo to every player, so they keep working th
 ## Verification
 
 The analyzer, planner and deck effects were checked on synthetic audio outside the app. The transition styles and performance effects were checked the same way: filter cutoffs, the echo-out tail, volume curves, style choice and timing. Listening tests on devices, and measurements on real songs, are still needed for tempo detection, outro timing, phase alignment, the echo levels, the vinyl stop sound and CPU use.
+
+## Smart lists
+
+The Smart DJ screen builds playlists from the songs Smart DJ analyzed. `SmartDjSmartLists.build` filters `SmartDj.Profiles` by tempo (half and double time count, so a 160 BPM range also takes 80 BPM songs), genre family, energy and key, takes the 100 most recently analyzed matches and orders them with `orderForFlow`. Energy is relative: the analyzed songs are split into quiet, medium and loud thirds by their typical loudness, and energy is not filtered below nine songs. Ready-made lists are running (150–180 BPM, loud), workout (120–150 BPM, loud), party (115–132 BPM, electronic, pop or hip-hop), focus (60–110 BPM, quiet), chill (chill or free-tempo families, quiet) and songs in a key next to the playing song's on the Camelot wheel. A custom list takes a tempo range and genre families. Each list plays as a finite queue, with or without Smart DJ mixing it. Song details come from the local database, so songs missing from it are left out.
+
+With **Analyze every song** on (the default), songs played outside a Smart DJ session are mapped too, so the lists grow from everyday listening. Mapping completes the song's download, so a skipped song uses a little more data. Songs that already have a profile are not mapped again outside a session.

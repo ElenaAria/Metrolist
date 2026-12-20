@@ -6113,4 +6113,27 @@
     <string name="diagnostics_unavailable" translatable="false">unavailable</string>
     <string name="diagnostics_android" translatable="false">Android</string>
     <string name="linux_audio_legacy_fallback">Metrolist uses PipeWire for audio on Linux. PipeWire is unavailable, so playback is using the legacy audio output. PulseAudio users can keep listening or switch to PipeWire.</string>
+    <string name="smart_dj_opt_analyze">Analyze every song</string>
+    <string name="smart_dj_opt_analyze_desc">Also analyzes songs you play without Smart DJ, for smart lists. Skipped songs use a little more data.</string>
+    <string name="smart_lists">Smart lists</string>
+    <string name="smart_lists_desc">Playlists from the songs Smart DJ analyzed, by tempo, energy and genre</string>
+    <plurals name="smart_lists_analyzed">
+        <item quantity="one">%1$d song analyzed</item>
+        <item quantity="other">%1$d songs analyzed</item>
+    </plurals>
+    <plurals name="smart_list_songs">
+        <item quantity="one">%1$d song</item>
+        <item quantity="other">%1$d songs</item>
+    </plurals>
+    <string name="smart_list_run">Running · 150–180 BPM</string>
+    <string name="smart_list_workout">Workout · 120–150 BPM</string>
+    <string name="smart_list_party">Party · 115–132 BPM</string>
+    <string name="smart_list_focus">Focus · calm</string>
+    <string name="smart_list_chill">Chill</string>
+    <string name="smart_list_key">In key with this song</string>
+    <string name="smart_list_custom">Your tempo range</string>
+    <string name="smart_list_bpm_range">%1$d–%2$d BPM</string>
+    <string name="smart_list_play">Play</string>
+    <string name="smart_list_play_dj">Play with Smart DJ</string>
+    <string name="smart_list_empty">No analyzed songs match yet. Songs are analyzed while you listen.</string>
 </resources>

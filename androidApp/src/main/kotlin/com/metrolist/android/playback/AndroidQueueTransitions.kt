@@ -723,7 +723,8 @@ internal class AndroidQueueTransitions(
                 smartDjLastSwap = null
             }
         }
-        // Maps the audible and the prepared next song as a whole while a session runs.
+        // Maps the audible and the prepared next song as a whole while a session runs. Outside a session the
+        // audible song is mapped too, when the user allows it, so smart lists grow from everyday listening.
         scope.launch {
             combine(
                 player.currentPlaybackResource,
@@ -732,9 +733,16 @@ internal class AndroidQueueTransitions(
             ) { current, next, active -> Triple(current, next, active) }
                 .distinctUntilChanged()
                 .collectLatest { (current, next, active) ->
-                    if (!active) return@collectLatest
-                    listOfNotNull(current, next)
+                    val songs =
+                        when {
+                            active -> listOfNotNull(current, next)
+                            Settings.shared.smartDjAnalyzeEverySong -> listOfNotNull(current)
+                            else -> emptyList()
+                        }
+                    // A session needs the full map; a smart list only the profile, which outlives the map.
+                    songs
                         .filter { !it.isLive && SmartDj.Maps.get(it.videoId) == null }
+                        .filter { active || SmartDj.Profiles.get(it.videoId) == null }
                         .forEach { SmartDjSongMapper.map(it) }
                 }
         }

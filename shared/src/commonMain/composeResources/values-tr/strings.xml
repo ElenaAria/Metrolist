@@ -2710,4 +2710,27 @@
     <string name="device_connect_relay_not_set">Ayarlanmadı. Eşleşen cihazlar yalnızca aynı ağda bağlanır.</string>
     <string name="device_connect_relay_invalid">https:// ile başlayan bir adres gir.</string>
     <string name="device_connect_relay_active">Başka ağlardaki eşleşen cihazlar %1$s üzerinden bağlanır</string>
+    <string name="smart_dj_opt_analyze">Her şarkıyı incele</string>
+    <string name="smart_dj_opt_analyze_desc">Akıllı listeler için Smart DJ olmadan çaldığın şarkıları da inceler. Atlanan şarkılar biraz daha fazla veri harcar.</string>
+    <string name="smart_lists">Akıllı listeler</string>
+    <string name="smart_lists_desc">Smart DJ'nin incelediği şarkılardan tempo, enerji ve türe göre listeler</string>
+    <plurals name="smart_lists_analyzed">
+        <item quantity="one">%1$d şarkı incelendi</item>
+        <item quantity="other">%1$d şarkı incelendi</item>
+    </plurals>
+    <plurals name="smart_list_songs">
+        <item quantity="one">%1$d şarkı</item>
+        <item quantity="other">%1$d şarkı</item>
+    </plurals>
+    <string name="smart_list_run">Koşu · 150–180 BPM</string>
+    <string name="smart_list_workout">Antrenman · 120–150 BPM</string>
+    <string name="smart_list_party">Parti · 115–132 BPM</string>
+    <string name="smart_list_focus">Odak · sakin</string>
+    <string name="smart_list_chill">Sakin</string>
+    <string name="smart_list_key">Bu şarkıyla uyumlu ton</string>
+    <string name="smart_list_custom">Senin tempo aralığın</string>
+    <string name="smart_list_bpm_range">%1$d–%2$d BPM</string>
+    <string name="smart_list_play">Çal</string>
+    <string name="smart_list_play_dj">Smart DJ ile çal</string>
+    <string name="smart_list_empty">Henüz eşleşen incelenmiş şarkı yok. Şarkılar sen dinlerken incelenir.</string>
 </resources>

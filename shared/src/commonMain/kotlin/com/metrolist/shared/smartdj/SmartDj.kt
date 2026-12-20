@@ -222,6 +222,13 @@ object SmartDj {
                 profiles[videoId]
             }
 
+        /** Every analyzed song, oldest first. */
+        fun all(): Map<String, SmartDjSongProfile> =
+            synchronized(lock) {
+                load()
+                LinkedHashMap(profiles)
+            }
+
         fun record(
             videoId: String,
             profile: SmartDjSongProfile,

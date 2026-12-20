@@ -87,6 +87,8 @@ import com.metrolist.shared.generated.resources.smart_dj_mode_smart_desc
 import com.metrolist.shared.generated.resources.smart_dj_next_mix_in
 import com.metrolist.shared.generated.resources.smart_dj_next_style
 import com.metrolist.shared.generated.resources.smart_dj_no_song
+import com.metrolist.shared.generated.resources.smart_dj_opt_analyze
+import com.metrolist.shared.generated.resources.smart_dj_opt_analyze_desc
 import com.metrolist.shared.generated.resources.smart_dj_opt_chorus
 import com.metrolist.shared.generated.resources.smart_dj_opt_chorus_desc
 import com.metrolist.shared.generated.resources.smart_dj_opt_eq
@@ -249,6 +251,7 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
                 item(key = "live") { SmartDjLivePanel() }
             }
 
+            item(key = "smart-lists") { SmartListsSection(currentSong?.id) }
             item(key = "settings") { SmartDjSettingsSection() }
 
             item(key = "mode") {
@@ -901,6 +904,9 @@ private fun SmartDjSettingsSection() {
                 SmartDjSwitch(Res.string.smart_dj_opt_order, Res.string.smart_dj_opt_order_desc, settings.smartDjSmartOrder) {
                     settings.smartDjSmartOrder =
                         it
+                }
+                SmartDjSwitch(Res.string.smart_dj_opt_analyze, Res.string.smart_dj_opt_analyze_desc, settings.smartDjAnalyzeEverySong) {
+                    settings.smartDjAnalyzeEverySong = it
                 }
                 SmartDjSwitch(Res.string.smart_dj_opt_learning, Res.string.smart_dj_opt_learning_desc, settings.smartDjLearning) {
                     settings.smartDjLearning =
