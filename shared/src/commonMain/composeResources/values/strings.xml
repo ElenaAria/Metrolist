@@ -6136,4 +6136,8 @@
     <string name="smart_list_play">Play</string>
     <string name="smart_list_play_dj">Play with Smart DJ</string>
     <string name="smart_list_empty">No analyzed songs match yet. Songs are analyzed while you listen.</string>
+    <string name="smart_dj_last_mix">Last mix: %1$s</string>
+    <string name="smart_dj_like_mix">Like this mix</string>
+    <string name="smart_dj_dislike_mix">Dislike this mix</string>
+    <string name="smart_dj_mix_rated">Smart DJ will remember this</string>
 </resources>

@@ -73,7 +73,41 @@ sealed interface SmartDjCommand {
     data object ReleaseCrossfader : SmartDjCommand
 }
 
+/** The last finished transition, which the user can rate on the live panel. */
+data class SmartDjLastMix(
+    val id: Long,
+    val style: SmartDjTransitionStyle,
+    val genre: SmartDjGenre?,
+    /** True when the user liked it, false when not, null before rating. */
+    val liked: Boolean? = null,
+)
+
 object SmartDj {
+    // A rating says more than a quick skip, so it moves a style's weight twice as far.
+    private const val RATING_STEP = 0.3f
+
+    private val mutableLastMix = MutableStateFlow<SmartDjLastMix?>(null)
+    val lastMix: StateFlow<SmartDjLastMix?> = mutableLastMix.asStateFlow()
+    private var mixCount = 0L
+
+    fun recordMix(
+        style: SmartDjTransitionStyle,
+        genre: SmartDjGenre?,
+    ) {
+        mutableLastMix.value = SmartDjLastMix(++mixCount, style, genre)
+    }
+
+    /** Likes or dislikes the last transition; a changed rating first undoes the earlier one. */
+    fun rateLastMix(liked: Boolean) {
+        val mix = mutableLastMix.value ?: return
+        if (mix.liked == liked) return
+        mix.genre?.let { genre ->
+            val step = if (mix.liked == null) RATING_STEP else RATING_STEP * 2
+            Learning.update { it.reward(genre, mix.style, if (liked) step else -step) }
+        }
+        mutableLastMix.value = mix.copy(liked = liked)
+    }
+
     private val mutableLive = MutableStateFlow(SmartDjLive())
     val live: StateFlow<SmartDjLive> = mutableLive.asStateFlow()
 
@@ -164,6 +198,7 @@ object SmartDj {
         mutableNextStyle.value = null
         recentStyleLog.clear()
         mutableLive.value = SmartDjLive()
+        mutableLastMix.value = null
     }
 
     fun reportTransition(

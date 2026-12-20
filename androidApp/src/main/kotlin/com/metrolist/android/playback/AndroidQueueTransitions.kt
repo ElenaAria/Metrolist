@@ -1252,6 +1252,7 @@ internal class AndroidQueueTransitions(
                     if (smartDjDeckTempo != 1.0) releaseSmartDjTempo(smartDjDeckTempo)
                     if (transition.incomingGain < 1f) restoreSmartDjLoudness(transition.incomingGain)
                     smartDjLastSwap = player.currentPlaybackInstanceId to SystemClock.elapsedRealtime()
+                    SmartDj.recordMix(style, transition.genre)
                     if (Settings.shared.smartDjSmartOrder) orderUpcomingForFlow()
                 } else {
                     crossfadeController.cancel()

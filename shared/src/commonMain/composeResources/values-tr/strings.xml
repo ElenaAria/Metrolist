@@ -2733,4 +2733,8 @@
     <string name="smart_list_play">Çal</string>
     <string name="smart_list_play_dj">Smart DJ ile çal</string>
     <string name="smart_list_empty">Henüz eşleşen incelenmiş şarkı yok. Şarkılar sen dinlerken incelenir.</string>
+    <string name="smart_dj_last_mix">Son geçiş: %1$s</string>
+    <string name="smart_dj_like_mix">Bu geçişi beğen</string>
+    <string name="smart_dj_dislike_mix">Bu geçişi beğenme</string>
+    <string name="smart_dj_mix_rated">Smart DJ bunu hatırlayacak</string>
 </resources>

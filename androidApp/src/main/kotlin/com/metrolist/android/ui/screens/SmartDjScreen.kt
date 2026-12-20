@@ -25,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -65,6 +67,7 @@ import com.metrolist.shared.generated.resources.smart_dj_crossfader
 import com.metrolist.shared.generated.resources.smart_dj_deck_next
 import com.metrolist.shared.generated.resources.smart_dj_deck_now
 import com.metrolist.shared.generated.resources.smart_dj_description
+import com.metrolist.shared.generated.resources.smart_dj_dislike_mix
 import com.metrolist.shared.generated.resources.smart_dj_echo
 import com.metrolist.shared.generated.resources.smart_dj_filter
 import com.metrolist.shared.generated.resources.smart_dj_filter_hint
@@ -75,9 +78,12 @@ import com.metrolist.shared.generated.resources.smart_dj_genre_pop
 import com.metrolist.shared.generated.resources.smart_dj_genre_rock
 import com.metrolist.shared.generated.resources.smart_dj_genre_unsteady
 import com.metrolist.shared.generated.resources.smart_dj_home_subtitle
+import com.metrolist.shared.generated.resources.smart_dj_last_mix
+import com.metrolist.shared.generated.resources.smart_dj_like_mix
 import com.metrolist.shared.generated.resources.smart_dj_live
 import com.metrolist.shared.generated.resources.smart_dj_mix_mode
 import com.metrolist.shared.generated.resources.smart_dj_mix_now
+import com.metrolist.shared.generated.resources.smart_dj_mix_rated
 import com.metrolist.shared.generated.resources.smart_dj_mixing
 import com.metrolist.shared.generated.resources.smart_dj_mixing_style
 import com.metrolist.shared.generated.resources.smart_dj_mode_beatmatch
@@ -490,6 +496,7 @@ private fun SmartDjLivePanel() {
                     modifier = Modifier.weight(1f),
                 )
             }
+            if (!mixing) SmartDjRateLastMix()
             val liveStyle = live.style
             val nextMixInMs = live.nextMixInMs
             val status =
@@ -650,6 +657,44 @@ private fun SmartDjDeckCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/** Thumbs up or down for the last transition; ratings teach Smart DJ which styles the user likes per genre. */
+@Composable
+private fun SmartDjRateLastMix() {
+    val mix by SmartDj.lastMix.collectAsState()
+    val last = mix ?: return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(Res.string.smart_dj_last_mix, smartDjStyleName(last.style)),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            if (last.liked != null) {
+                Text(
+                    stringResource(Res.string.smart_dj_mix_rated),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        // There is no thumbs-up glyph in the icon set, so the thumbs-down one is turned over.
+        IconButton(onClick = { SmartDj.rateLastMix(liked = true) }) {
+            Icon(
+                if (last.liked == true) MetrolistIcons.Filled.ThumbDown else MetrolistIcons.Outlined.ThumbDown,
+                contentDescription = stringResource(Res.string.smart_dj_like_mix),
+                tint = if (last.liked == true) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                modifier = Modifier.rotate(180f),
+            )
+        }
+        IconButton(onClick = { SmartDj.rateLastMix(liked = false) }) {
+            Icon(
+                if (last.liked == false) MetrolistIcons.Filled.ThumbDown else MetrolistIcons.Outlined.ThumbDown,
+                contentDescription = stringResource(Res.string.smart_dj_dislike_mix),
+                tint = if (last.liked == false) MaterialTheme.colorScheme.error else LocalContentColor.current,
+            )
         }
     }
 }
