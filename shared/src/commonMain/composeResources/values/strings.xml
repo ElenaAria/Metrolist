@@ -6140,4 +6140,5 @@
     <string name="smart_dj_like_mix">Like this mix</string>
     <string name="smart_dj_dislike_mix">Dislike this mix</string>
     <string name="smart_dj_mix_rated">Smart DJ will remember this</string>
+    <string name="sleep_mode">Sleep mode: calm songs first and a 10-minute fade</string>
 </resources>

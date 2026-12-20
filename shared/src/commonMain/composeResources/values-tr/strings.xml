@@ -2737,4 +2737,5 @@
     <string name="smart_dj_like_mix">Bu geçişi beğen</string>
     <string name="smart_dj_dislike_mix">Bu geçişi beğenme</string>
     <string name="smart_dj_mix_rated">Smart DJ bunu hatırlayacak</string>
+    <string name="sleep_mode">Uyku modu: önce sakin şarkılar ve 10 dakikada kısılan ses</string>
 </resources>

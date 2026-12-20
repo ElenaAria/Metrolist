@@ -807,6 +807,7 @@ class Settings(
     var smartDjLearningState by preference("")
     var smartDjProfileCache by preference("")
     var smartDjAnalyzeEverySong by preference(true)
+    var sleepMode by preference(false)
     var deviceConnectDefaultDeviceId by preference(DeviceConnectDefaultDeviceIdKey, "")
 
     var swipeThumbnail by preference(true)

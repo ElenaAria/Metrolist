@@ -77,6 +77,9 @@ internal class AndroidQueueTransitions(
         private const val SMART_DJ_MAX_ANALYSIS_LEAD_MS = 4_000.0
         private const val SMART_DJ_TEMPO_STEP_MS = 500L
         private const val SMART_DJ_LIVE_MATCH_CONFIDENCE = 0.5f
+        private const val SLEEP_ORDER_WINDOW = 50
+        private const val SLEEP_TEMPO_WEIGHT = 0.1f
+        private const val SLEEP_CHILL_BONUS = 3f
         private const val SMART_DJ_PLANNING_WINDOW_MS = 70_000L
         private const val SMART_DJ_LIVE_INTERVAL_MS = 50L
         private const val SMART_DJ_IDLE_INTERVAL_MS = 500L
@@ -714,6 +717,13 @@ internal class AndroidQueueTransitions(
     private var smartDjPlanCache: Pair<String, SmartDjMixPlan>? = null
 
     private fun observeSmartDj(sleepTimer: SleepTimerController) {
+        // Sleep mode moves calm songs to the front of the queue when the sleep timer starts.
+        scope.launch {
+            sleepTimer.state
+                .map { it.isActive }
+                .distinctUntilChanged()
+                .collect { active -> if (active && Settings.shared.sleepMode) orderUpcomingForSleep() }
+        }
         // A skip soon after a Smart DJ mix counts against that mix's style.
         scope.launch {
             player.playbackInstanceId.collect { instance ->
@@ -1421,6 +1431,32 @@ internal class AndroidQueueTransitions(
                 ?.id
                 ?.let(SmartDj.Profiles::get)
         val ordered = SmartDjPlanner.orderForFlow(first, window, profileOf, useKey = Settings.shared.smartDjKeyMatching)
+        if (ordered == window) return
+        player.reorderQueue((0 until from).toList() + ordered + (until until state.entries.size).toList())
+    }
+
+    /**
+     * Orders the songs after the prepared next one from calmest to liveliest by their Smart DJ profiles: quieter,
+     * slower and chill songs first. Songs without a profile keep their order after the known ones.
+     */
+    private fun orderUpcomingForSleep() {
+        val state = player.queueState.value
+        val current = state.currentIndex
+        val from = current + 2
+        val until = minOf(state.entries.size, from + SLEEP_ORDER_WINDOW)
+        if (current < 0 || until - from < 2) return
+        val window = (from until until).toList()
+        val calmness = { index: Int ->
+            SmartDj.Profiles.get(state.entries[index].song.id)?.let { profile ->
+                // Tempo folded into 60..120 BPM, so half- and double-time readings count the same.
+                val bpm = profile.bpm?.let { generateSequence(it) { b -> if (b > 120.0) b / 2 else b * 2 }.first { b -> b in 60.0..120.0 } }
+                profile.energyDb + (bpm ?: 90.0).toFloat() * SLEEP_TEMPO_WEIGHT -
+                    if (profile.genre == SmartDjGenre.CHILL) SLEEP_CHILL_BONUS else 0f
+            }
+        }
+        val known = window.filter { calmness(it) != null }.sortedBy { checkNotNull(calmness(it)) }
+        if (known.size < 2) return
+        val ordered = known + window.filter { calmness(it) == null }
         if (ordered == window) return
         player.reorderQueue((0 until from).toList() + ordered + (until until state.entries.size).toList())
     }

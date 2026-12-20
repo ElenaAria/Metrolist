@@ -110,6 +110,7 @@ import com.metrolist.shared.generated.resources.collapse
 import com.metrolist.shared.generated.resources.expand
 import com.metrolist.shared.generated.resources.ok
 import com.metrolist.shared.generated.resources.reset
+import com.metrolist.shared.generated.resources.sleep_mode
 import com.metrolist.shared.generated.resources.sleep_timer
 import com.metrolist.shared.generated.resources.sleep_timer_advanced_options
 import com.metrolist.shared.generated.resources.sleep_timer_cancel
@@ -160,6 +161,7 @@ fun SleepTimerDialog(
     val minutes = rememberWheelPickerState(60, defaults.durationMinutes % 60)
     var finishCurrentSong by rememberSaveable { mutableStateOf(defaults.finishCurrentSong) }
     var fadeOut by rememberSaveable { mutableStateOf(defaults.fadeOut) }
+    var sleepMode by rememberSaveable { mutableStateOf(Settings.shared.sleepMode) }
     var expanded by rememberSaveable { mutableStateOf(true) }
     val durationMs = ((hours.selectedOption * 60L + minutes.selectedOption) * 60_000L).takeIf { it > 0L }
 
@@ -274,8 +276,20 @@ fun SleepTimerDialog(
                                         text = stringResource(Res.string.sleep_timer_fade_out),
                                         checked = fadeOut && state.isFadeOutAvailable,
                                         enabled = state.isFadeOutAvailable,
-                                        last = true,
+                                        last = false,
                                         onCheckedChange = { fadeOut = it },
+                                    )
+                                    TimerCheckboxRow(
+                                        text = stringResource(Res.string.sleep_mode),
+                                        checked = sleepMode && state.isFadeOutAvailable,
+                                        enabled = state.isFadeOutAvailable,
+                                        last = true,
+                                        onCheckedChange = {
+                                            sleepMode = it
+                                            Settings.shared.sleepMode = it
+                                            // Sleep mode is a slower fade, so it turns the fade on with it.
+                                            if (it) fadeOut = true
+                                        },
                                     )
                                 }
                             }

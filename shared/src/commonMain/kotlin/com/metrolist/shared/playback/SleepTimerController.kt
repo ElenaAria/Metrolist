@@ -1,5 +1,6 @@
 package com.metrolist.shared.playback
 
+import com.metrolist.shared.settings.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -50,6 +51,9 @@ open class SleepTimerController(
 ) {
     companion object {
         private const val FADE_DURATION_MS = 60_000L
+
+        // Sleep mode lowers the volume over the last ten minutes, too slowly to notice from one minute to the next.
+        private const val SLEEP_MODE_FADE_MS = 10 * 60_000L
     }
 
     private var timerJob: Job? = null
@@ -74,7 +78,7 @@ open class SleepTimerController(
         if (durationMs <= 0L) return
         cancel()
         val deadline = elapsedRealtimeMs() + durationMs
-        fadeDurationMs = minOf(FADE_DURATION_MS, durationMs)
+        fadeDurationMs = minOf(fadeWindowMs(), durationMs)
         _state.value =
             SleepTimerState(
                 true,
@@ -104,7 +108,7 @@ open class SleepTimerController(
                         if (_state.value.fadeOut &&
                             !finishCurrentSong
                         ) {
-                            (remainingMs - FADE_DURATION_MS).coerceAtLeast(0L)
+                            (remainingMs - fadeWindowMs()).coerceAtLeast(0L)
                         } else {
                             remainingMs
                         }
@@ -119,7 +123,7 @@ open class SleepTimerController(
         player.cancelCrossfadeTransition()
         if (!player.isAvailable) return
         val remainingMs = currentTrackRemainingMs()
-        fadeDurationMs = remainingMs?.coerceIn(1L, FADE_DURATION_MS)
+        fadeDurationMs = remainingMs?.coerceIn(1L, fadeWindowMs())
         player.pauseAtEndOfMediaItems = true
         _state.value =
             SleepTimerState(
@@ -181,12 +185,16 @@ open class SleepTimerController(
         player.setSleepTimerGain(gain)
     }
 
+    private fun fadeWindowMs(): Long = if (Settings.shared.sleepMode) SLEEP_MODE_FADE_MS else FADE_DURATION_MS
+
     private fun updateFade(remainingMs: Long?) {
-        if (fadeDurationMs == null && remainingMs != null) fadeDurationMs = remainingMs.coerceIn(1L, FADE_DURATION_MS)
-        val fadeDuration = fadeDurationMs ?: FADE_DURATION_MS
+        if (fadeDurationMs == null && remainingMs != null) fadeDurationMs = remainingMs.coerceIn(1L, fadeWindowMs())
+        val fadeDuration = fadeDurationMs ?: fadeWindowMs()
         val gain =
             if (_state.value.fadeOut && remainingMs != null && remainingMs <= fadeDuration) {
-                remainingMs.toFloat() / fadeDuration
+                val linear = remainingMs.toFloat() / fadeDuration
+                // Loudness is heard on a log scale, so the long sleep fade follows a curve instead of a line.
+                if (Settings.shared.sleepMode) linear * linear else linear
             } else {
                 1f
             }
