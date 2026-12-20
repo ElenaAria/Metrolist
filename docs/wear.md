@@ -28,6 +28,10 @@ Artwork is the largest traffic. The watch requests at most two images at a time,
 
 The watch's debug build is not debuggable and is shrunk with R8, because a debuggable Compose app stutters on watch hardware. It keeps the `.debug` suffix and debug key, so it still pairs with the phone's debug build.
 
+## Smart DJ
+
+The Smart DJ screen on the watch turns Smart DJ on and off (mixing the queue that plays, like the player menu), starts the next mix, switches beatmatching and picks the next transition style. `WearNowPlaying.smartDj` carries the session from `SmartDj.state`, `SmartDj.live` and `SmartDj.nextStyle`. The phone pushes it when anything but the countdown changes; the watch counts the time to the next mix down itself.
+
 ## Staying open, closing and opening
 
 The remote's settings screen holds four switches, kept in `WatchSettings`:
