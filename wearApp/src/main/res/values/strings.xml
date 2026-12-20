@@ -20,4 +20,6 @@
     <string name="retry">Retry</string>
     <string name="empty">Nothing here</string>
     <string name="volume">Volume %1$d/%2$d</string>
+    <string name="ongoing_channel">Playing on phone</string>
+    <string name="ongoing_status">Asteri is playing on your phone</string>
 </resources>

@@ -27,6 +27,10 @@ Artwork is the largest traffic. The watch requests at most two images at a time,
 
 The watch's debug build is not debuggable and is shrunk with R8, because a debuggable Compose app stutters on watch hardware. It keeps the `.debug` suffix and debug key, so it still pairs with the phone's debug build.
 
+## Returning to the remote
+
+Wear OS returns to the watch face a while after the screen turns off. When the remote leaves the screen while the phone plays, `PlaybackChip` posts an ongoing notification with an `OngoingActivity`, which puts an Asteri icon on the watch face and the remote at the front of recent apps. Opening the remote removes it, and it times out after two hours. It needs the notification permission, which the remote asks for on first launch.
+
 ## Strings
 
 The watch app does not depend on `shared`, which would add the whole multiplatform module to a watch APK. Its strings are in `wearApp/src/main/res/values*/strings.xml` and are not synced through Weblate.
