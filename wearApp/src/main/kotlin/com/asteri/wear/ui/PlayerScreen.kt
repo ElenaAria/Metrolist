@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledIconButton
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButton
 import androidx.wear.compose.material3.IconButtonDefaults
@@ -63,6 +64,7 @@ fun PlayerScreen(
     onOpenQueue: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSmartDj: () -> Unit,
 ) {
     val status by link.status.collectAsState()
     val timed by link.nowPlaying.collectAsState()
@@ -171,8 +173,13 @@ fun PlayerScreen(
                                 label = stringResource(if (state.liked) R.string.unlike else R.string.like),
                                 onClick = { link.command(WearCommand(WearCommandType.TOGGLE_LIKE)) },
                             )
+                            SmallIconButton(
+                                icon = R.drawable.ic_auto_awesome,
+                                label = stringResource(R.string.smart_dj),
+                                onClick = onOpenSmartDj,
+                                active = state.smartDj.active,
+                            )
                             SmallIconButton(R.drawable.ic_library_music, stringResource(R.string.library), onOpenLibrary)
-                            SmallIconButton(R.drawable.ic_settings, stringResource(R.string.settings), onOpenSettings)
                         }
                     }
                 }
@@ -186,9 +193,17 @@ private fun SmallIconButton(
     icon: Int,
     label: String,
     onClick: () -> Unit,
+    active: Boolean = false,
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.size(IconButtonDefaults.SmallButtonSize)) {
-        Icon(painterResource(icon), label, modifier = Modifier.size(IconButtonDefaults.SmallIconSize))
+    val modifier = Modifier.size(IconButtonDefaults.SmallButtonSize)
+    if (active) {
+        FilledTonalIconButton(onClick = onClick, modifier = modifier) {
+            Icon(painterResource(icon), label, modifier = Modifier.size(IconButtonDefaults.SmallIconSize))
+        }
+    } else {
+        IconButton(onClick = onClick, modifier = modifier) {
+            Icon(painterResource(icon), label, modifier = Modifier.size(IconButtonDefaults.SmallIconSize))
+        }
     }
 }
 

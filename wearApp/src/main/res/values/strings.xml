@@ -32,4 +32,22 @@
     <string name="open_on_play_hint">When a song starts on the phone</string>
     <string name="close_off_wrist">Close off the wrist</string>
     <string name="close_off_wrist_hint">And stay closed while off</string>
+    <string name="smart_dj" translatable="false">Smart DJ</string>
+    <string name="smart_dj_mixing">Mixing into the next song…</string>
+    <string name="smart_dj_next_mix">Next mix in %1$s</string>
+    <string name="smart_dj_tempo">%1$d BPM</string>
+    <string name="smart_dj_tempo_pair">%1$d → %2$d BPM</string>
+    <string name="smart_dj_mix_now">Mix now</string>
+    <string name="smart_dj_beatmatch">Beatmatch</string>
+    <string name="smart_dj_beatmatch_hint">Match tempos and beats</string>
+    <string name="smart_dj_next_style">Next transition</string>
+    <string name="smart_dj_planned">Planned: %1$s</string>
+    <string name="smart_dj_off_hint">Mixes the queue that is playing like a DJ</string>
+    <string name="style_auto">Auto</string>
+    <string name="style_blend">Blend</string>
+    <string name="style_filter">Filter sweep</string>
+    <string name="style_echo">Echo out</string>
+    <string name="style_vinyl">Vinyl stop</string>
+    <string name="style_cut">Cut</string>
+    <string name="style_rewind">Rewind</string>
 </resources>

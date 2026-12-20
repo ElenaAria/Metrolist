@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -20,6 +21,7 @@ import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -38,6 +40,7 @@ fun LibraryScreen(
     title: String?,
     onOpen: (WearMediaEntry) -> Unit,
     onPlayed: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val status by link.status.collectAsState()
     val artwork = link.artwork.collectAsState()
@@ -70,6 +73,17 @@ fun LibraryScreen(
         }
         TransformingLazyColumn(state = listState, contentPadding = contentPadding) {
             item { ListHeader { Text(title ?: stringResource(R.string.library), maxLines = 2, textAlign = TextAlign.Center) } }
+            // The remote's own settings sit at the top of the library root, next to the phone's folders.
+            if (parentId == null) {
+                item {
+                    FilledTonalButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = { Icon(painterResource(R.drawable.ic_settings), contentDescription = null) },
+                        label = { Text(stringResource(R.string.settings)) },
+                    )
+                }
+            }
             items(items, key = { it.id }) { entry ->
                 Button(
                     onClick = {

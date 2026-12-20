@@ -60,6 +60,24 @@ data class WearNowPlaying(
     val maxVolume: Int = 0,
     /** The [WearCommand.seq] of the last command the phone applied before taking this snapshot. */
     val ackSeq: Long = 0L,
+    val smartDj: WearSmartDj = WearSmartDj(),
+)
+
+/** Smart DJ on the phone; styles are the names of the phone's transition styles. */
+@Serializable
+data class WearSmartDj(
+    val active: Boolean = false,
+    val mixing: Boolean = false,
+    val beatmatch: Boolean = false,
+    /** The style the user picked for the next transition, or null for automatic. */
+    val nextStyle: String? = null,
+    /** The style Smart DJ plans for the next transition, or the one that is playing. */
+    val plannedStyle: String? = null,
+    /** Time until the next transition when the snapshot was taken. */
+    val nextMixInMs: Long? = null,
+    val canMixNow: Boolean = false,
+    val bpm: Int? = null,
+    val nextBpm: Int? = null,
 )
 
 @Serializable
@@ -76,6 +94,12 @@ enum class WearCommandType {
     VOLUME_DOWN,
     PLAY_QUEUE_INDEX,
     PLAY_ITEM,
+    SMART_DJ_TOGGLE,
+    SMART_DJ_MIX_NOW,
+
+    /** [WearCommand.mediaId] carries the style name, or null for automatic. */
+    SMART_DJ_STYLE,
+    SMART_DJ_TOGGLE_BEATMATCH,
 }
 
 @Serializable

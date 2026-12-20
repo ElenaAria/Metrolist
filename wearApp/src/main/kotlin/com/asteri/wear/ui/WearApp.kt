@@ -17,6 +17,7 @@ private const val PLAYER = "player"
 private const val QUEUE = "queue"
 private const val LIBRARY = "library"
 private const val SETTINGS = "settings"
+private const val SMART_DJ = "smartdj"
 private const val PARENT = "parent"
 private const val TITLE = "title"
 
@@ -50,7 +51,11 @@ fun WearApp(
                         onOpenQueue = { navController.navigate(QUEUE) },
                         onOpenLibrary = { openLibrary(null, null) },
                         onOpenSettings = { navController.navigate(SETTINGS) },
+                        onOpenSmartDj = { navController.navigate(SMART_DJ) },
                     )
+                }
+                composable(SMART_DJ) {
+                    SmartDjScreen(link = link)
                 }
                 composable(SETTINGS) {
                     SettingsScreen(settings = settings, onAlwaysOnChanged = onAlwaysOnChanged)
@@ -74,6 +79,7 @@ fun WearApp(
                         parentId = entry.arguments?.getString(PARENT),
                         title = entry.arguments?.getString(TITLE),
                         onOpen = { item -> openLibrary(item.id, item.title) },
+                        onOpenSettings = { navController.navigate(SETTINGS) },
                         onPlayed = { navController.popBackStack(PLAYER, inclusive = false) },
                     )
                 }

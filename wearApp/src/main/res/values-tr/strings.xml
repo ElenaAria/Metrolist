@@ -31,4 +31,21 @@
     <string name="open_on_play_hint">Telefonda şarkı başlayınca</string>
     <string name="close_off_wrist">Koldan çıkınca kapat</string>
     <string name="close_off_wrist_hint">Koldayken tekrar açılır</string>
+    <string name="smart_dj_mixing">Sonraki şarkıya geçiliyor…</string>
+    <string name="smart_dj_next_mix">Sonraki geçiş %1$s sonra</string>
+    <string name="smart_dj_tempo">%1$d BPM</string>
+    <string name="smart_dj_tempo_pair">%1$d → %2$d BPM</string>
+    <string name="smart_dj_mix_now">Şimdi geç</string>
+    <string name="smart_dj_beatmatch">Beatmatch</string>
+    <string name="smart_dj_beatmatch_hint">Tempoları ve vuruşları eşle</string>
+    <string name="smart_dj_next_style">Sonraki geçiş</string>
+    <string name="smart_dj_planned">Planlanan: %1$s</string>
+    <string name="smart_dj_off_hint">Çalan sırayı DJ gibi karıştırır</string>
+    <string name="style_auto">Otomatik</string>
+    <string name="style_blend">Karışım</string>
+    <string name="style_filter">Filtre taraması</string>
+    <string name="style_echo">Yankıyla çıkış</string>
+    <string name="style_vinyl">Plak durdurma</string>
+    <string name="style_cut">Kesme</string>
+    <string name="style_rewind">Geri sarma</string>
 </resources>

@@ -33,12 +33,17 @@ import com.asteri.wear.protocol.WearNowPlaying
 import com.asteri.wear.protocol.WearPaths
 import com.asteri.wear.protocol.WearQueue
 import com.asteri.wear.protocol.WearRepeatMode
+import com.asteri.wear.protocol.WearSmartDj
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
 import com.metrolist.android.constants.MediaSessionConstants
 import com.metrolist.android.playback.AutomotiveMediaIds
 import com.metrolist.android.playback.MusicService
+import com.metrolist.shared.smartdj.SmartDj
+import com.metrolist.shared.smartdj.SmartDjMixMode
+import com.metrolist.shared.smartdj.SmartDjSource
+import com.metrolist.shared.smartdj.SmartDjTransitionStyle
 import com.metrolist.shared.state.SongLikeState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +51,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
@@ -59,6 +66,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 
 /**
  * Serves the Asteri watch remote. It browses and controls playback through MusicService's media library session,
@@ -220,6 +228,13 @@ internal class WatchBridge private constructor(
         watchJobs =
             listOf(
                 scope.launch { SongLikeState.likedSongIds.drop(1).collect { schedulePush() } },
+                // The live panel updates many times a second; the watch only needs changes, and counts down itself.
+                scope.launch {
+                    combine(SmartDj.state, SmartDj.live, SmartDj.nextStyle) { _, _, _ -> smartDj().copy(nextMixInMs = null) }
+                        .distinctUntilChanged()
+                        .drop(1)
+                        .collect { schedulePush() }
+                },
                 scope.launch {
                     while (isActive) {
                         delay(EXPIRY_CHECK_MS)
@@ -301,6 +316,24 @@ internal class WatchBridge private constructor(
             volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC),
             maxVolume = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
             ackSeq = lastCommandSeq,
+            smartDj = smartDj(),
+        )
+    }
+
+    private fun smartDj(): WearSmartDj {
+        val state = SmartDj.state.value
+        if (!state.active) return WearSmartDj()
+        val live = SmartDj.live.value
+        return WearSmartDj(
+            active = true,
+            mixing = state.transitionActive,
+            beatmatch = SmartDj.mixMode == SmartDjMixMode.BEATMATCH,
+            nextStyle = SmartDj.nextStyle.value?.name,
+            plannedStyle = (if (state.transitionActive) live.style else live.plan?.style ?: live.style)?.name,
+            nextMixInMs = live.nextMixInMs,
+            canMixNow = live.canMixNow,
+            bpm = live.current?.bpm?.roundToInt(),
+            nextBpm = live.next?.bpm?.roundToInt(),
         )
     }
 
@@ -371,6 +404,25 @@ internal class WatchBridge private constructor(
                 if (command.index !in 0 until player.mediaItemCount) return
                 player.seekToDefaultPosition(command.index)
                 player.play()
+            }
+
+            WearCommandType.SMART_DJ_TOGGLE -> {
+                // Like the player menu: Smart DJ mixes the queue that is playing.
+                if (SmartDj.state.value.active) SmartDj.stop() else SmartDj.start(SmartDjSource.PLAYLIST, null)
+            }
+
+            WearCommandType.SMART_DJ_MIX_NOW -> {
+                SmartDj.mixNow()
+            }
+
+            WearCommandType.SMART_DJ_STYLE -> {
+                SmartDj.chooseNextStyle(SmartDjTransitionStyle.entries.firstOrNull { it.name == command.mediaId })
+            }
+
+            WearCommandType.SMART_DJ_TOGGLE_BEATMATCH -> {
+                SmartDj.mixMode = if (SmartDj.mixMode == SmartDjMixMode.BEATMATCH) SmartDjMixMode.SMART else SmartDjMixMode.BEATMATCH
+                // The mode is a setting, not a flow, so the change is pushed here.
+                schedulePush()
             }
 
             WearCommandType.PLAY_ITEM -> {

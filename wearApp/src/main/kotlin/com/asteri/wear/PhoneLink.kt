@@ -289,6 +289,22 @@ class PhoneLink private constructor(
                     queueSong(state, command.index)?.copy(playing = true) ?: return
                 }
 
+                WearCommandType.SMART_DJ_TOGGLE -> {
+                    state.copy(smartDj = state.smartDj.copy(active = !state.smartDj.active))
+                }
+
+                WearCommandType.SMART_DJ_STYLE -> {
+                    state.copy(smartDj = state.smartDj.copy(nextStyle = command.mediaId))
+                }
+
+                WearCommandType.SMART_DJ_TOGGLE_BEATMATCH -> {
+                    state.copy(smartDj = state.smartDj.copy(beatmatch = !state.smartDj.beatmatch))
+                }
+
+                WearCommandType.SMART_DJ_MIX_NOW -> {
+                    state.copy(smartDj = state.smartDj.copy(mixing = true, canMixNow = false))
+                }
+
                 else -> {
                     return
                 }
