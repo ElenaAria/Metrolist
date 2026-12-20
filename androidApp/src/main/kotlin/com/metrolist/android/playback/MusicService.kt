@@ -71,6 +71,7 @@ import com.metrolist.android.models.PersistPlayerState
 import com.metrolist.android.models.PlaybackPersistenceWriter
 import com.metrolist.android.models.decodePersistPlayerState
 import com.metrolist.android.utils.isAndroidTv
+import com.metrolist.android.wear.WatchBridge
 import com.metrolist.android.widget.EXTRA_WIDGET_COMMAND_TOKEN
 import com.metrolist.android.widget.MetrolistWidgetManager
 import com.metrolist.android.widget.MusicWidgetReceiver
@@ -191,6 +192,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -821,6 +823,7 @@ class MusicService :
         startPlaybackPersistence()
         startWidgetUpdates()
         startWidgetProgressUpdates()
+        startWatchWakeUpdates()
         observeSettingsChanges()
 
         running.value = true
@@ -3012,6 +3015,13 @@ class MusicService :
         val song = player.currentSong.value ?: return
         SongLikeState.toggleLike(song)
         updateWidgetsNow()
+    }
+
+    // A closed Asteri watch remote can open itself when playback starts.
+    private fun startWatchWakeUpdates() {
+        serviceScope.launch {
+            player.isPlaying.filter { it }.collect { WatchBridge.get(this@MusicService).onPlaybackStarted() }
+        }
     }
 
     private fun startWidgetUpdates() {

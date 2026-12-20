@@ -62,6 +62,7 @@ fun PlayerScreen(
     link: PhoneLink,
     onOpenQueue: () -> Unit,
     onOpenLibrary: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val status by link.status.collectAsState()
     val timed by link.nowPlaying.collectAsState()
@@ -104,7 +105,7 @@ fun PlayerScreen(
                 }
 
                 !state.hasMedia -> {
-                    NothingPlaying(onOpenLibrary)
+                    NothingPlaying(onOpenLibrary, onOpenSettings)
                 }
 
                 else -> {
@@ -163,7 +164,7 @@ fun PlayerScreen(
                                 Icon(painterResource(R.drawable.ic_skip_next), stringResource(R.string.next))
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             SmallIconButton(R.drawable.ic_queue_music, stringResource(R.string.queue), onOpenQueue)
                             SmallIconButton(
                                 icon = if (state.liked) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
@@ -171,6 +172,7 @@ fun PlayerScreen(
                                 onClick = { link.command(WearCommand(WearCommandType.TOGGLE_LIKE)) },
                             )
                             SmallIconButton(R.drawable.ic_library_music, stringResource(R.string.library), onOpenLibrary)
+                            SmallIconButton(R.drawable.ic_settings, stringResource(R.string.settings), onOpenSettings)
                         }
                     }
                 }
@@ -191,7 +193,10 @@ private fun SmallIconButton(
 }
 
 @Composable
-private fun NothingPlaying(onOpenLibrary: () -> Unit) {
+private fun NothingPlaying(
+    onOpenLibrary: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
@@ -208,6 +213,7 @@ private fun NothingPlaying(onOpenLibrary: () -> Unit) {
             icon = { Icon(painterResource(R.drawable.ic_library_music), contentDescription = null) },
             label = { Text(stringResource(R.string.library)) },
         )
+        SmallIconButton(R.drawable.ic_settings, stringResource(R.string.settings), onOpenSettings)
     }
 }
 

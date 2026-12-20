@@ -71,6 +71,7 @@ dependencies {
     implementation(libs.wear.compose.material3)
     implementation(libs.wear.compose.navigation)
     implementation(libs.wear.ongoing)
+    implementation(libs.wear.ambient)
     implementation(libs.play.services.wearable)
     implementation(libs.kotlinx.coroutines.play.services)
 }

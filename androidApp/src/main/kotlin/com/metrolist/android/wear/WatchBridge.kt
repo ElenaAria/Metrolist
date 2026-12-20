@@ -33,6 +33,7 @@ import com.asteri.wear.protocol.WearNowPlaying
 import com.asteri.wear.protocol.WearPaths
 import com.asteri.wear.protocol.WearQueue
 import com.asteri.wear.protocol.WearRepeatMode
+import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
 import com.metrolist.android.constants.MediaSessionConstants
@@ -96,6 +97,32 @@ internal class WatchBridge private constructor(
                 events: Player.Events,
             ) = schedulePush()
         }
+
+    private var lastWakeAt = 0L
+
+    /** Tells watches whose remote is closed that playback started, so they can open it. */
+    fun onPlaybackStarted() {
+        scope.launch {
+            val now = SystemClock.elapsedRealtime()
+            if (subscribers.isNotEmpty() || now - lastWakeAt < WAKE_INTERVAL_MS) return@launch
+            lastWakeAt = now
+            val nodes =
+                try {
+                    Wearable
+                        .getCapabilityClient(context)
+                        .getCapability(WearPaths.WATCH_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
+                        .await()
+                        .nodes
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    // Phones without Google Play services have no watch to wake.
+                    Timber.tag(TAG).d(error, "No watch capability")
+                    return@launch
+                }
+            nodes.forEach { send(it.id, WearPaths.WAKE, ByteArray(0)) }
+        }
+    }
 
     fun onMessage(
         nodeId: String,
@@ -456,6 +483,7 @@ internal class WatchBridge private constructor(
         private const val ART_JPEG_QUALITY = 80
         private const val MAX_CACHED_ART = 64
         private const val MAX_ART_LOADS = 2
+        private const val WAKE_INTERVAL_MS = 20_000L
 
         @Volatile
         private var instance: WatchBridge? = null

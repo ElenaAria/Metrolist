@@ -21,4 +21,14 @@
     <string name="volume">Ses %1$d/%2$d</string>
     <string name="ongoing_channel">Telefonda çalıyor</string>
     <string name="ongoing_status">Asteri telefonunda çalıyor</string>
+    <string name="open_channel">Çalınca aç</string>
+    <string name="settings">Ayarlar</string>
+    <string name="always_on">Her zaman açık ekran</string>
+    <string name="always_on_hint">Ekran kararınca da açık kalır</string>
+    <string name="close_when_idle">Durunca kapat</string>
+    <string name="close_when_idle_hint">Şarkı durduktan 5 dakika sonra</string>
+    <string name="open_on_play">Çalınca aç</string>
+    <string name="open_on_play_hint">Telefonda şarkı başlayınca</string>
+    <string name="close_off_wrist">Koldan çıkınca kapat</string>
+    <string name="close_off_wrist_hint">Koldayken tekrar açılır</string>
 </resources>

@@ -18,6 +18,7 @@ The phone declares the `asteri_phone` capability in `androidApp/src/main/res/val
 | `/asteri/queue/get`, `/asteri/queue` | both | empty, then `WearQueue` (100 songs around the current one), only while the queue screen is open |
 | `/asteri/browse/get`, `/asteri/browse` | both | `WearBrowseRequest`, then `WearBrowsePage` (40 items per page) |
 | `/asteri/art/get`, `/asteri/art` | both | `WearArtRequest`, then a 200 px JPEG prefixed by its key |
+| `/asteri/wake` | phone → watch | empty, when playback starts and no remote is open |
 
 The watch advances the progress ring from the last position it received, and the phone sends a new state on every player event. This keeps the Bluetooth link idle while a song plays.
 
@@ -27,9 +28,16 @@ Artwork is the largest traffic. The watch requests at most two images at a time,
 
 The watch's debug build is not debuggable and is shrunk with R8, because a debuggable Compose app stutters on watch hardware. It keeps the `.debug` suffix and debug key, so it still pairs with the phone's debug build.
 
-## Returning to the remote
+## Staying open, closing and opening
 
-Wear OS returns to the watch face a while after the screen turns off. When the remote leaves the screen while the phone plays, `PlaybackChip` posts an ongoing notification with an `OngoingActivity`, which puts an Asteri icon on the watch face and the remote at the front of recent apps. Opening the remote removes it, and it times out after two hours. It needs the notification permission, which the remote asks for on first launch.
+The remote's settings screen holds four switches, kept in `WatchSettings`:
+
+- **Always-on display** registers an `AmbientLifecycleObserver`, so the remote dims on the always-on display instead of returning to the watch face. The ambient screen is black with grey title and artist and no artwork or progress ring. The phone keeps sending updates while it shows, since the activity stays started.
+- **Close when stopped** finishes the remote five minutes after playback stops.
+- **Open when playing**: when playback starts on the phone and no remote is subscribed, `WatchBridge.onPlaybackStarted` sends `/asteri/wake` to nodes with the `asteri_watch` capability, at most every 20 seconds. `WakeListenerService` then opens the remote through a full-screen notification, the only way Wear OS lets an app start an activity from the background. Without the full-screen permission, the notification opens the remote on a tap.
+- **Close off the wrist** finishes the remote when the low-latency off-body sensor reports the watch was taken off, and stops it from opening by itself while the watch is off. Watches without the sensor always count as worn.
+
+When the remote leaves the screen while the phone plays, `PlaybackChip` posts an ongoing notification with an `OngoingActivity`, which puts an Asteri icon on the watch face and the remote at the front of recent apps. Opening the remote removes it, and it times out after two hours. Notifications need the permission the remote asks for on first launch.
 
 ## Strings
 

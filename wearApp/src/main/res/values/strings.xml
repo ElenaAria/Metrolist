@@ -22,4 +22,14 @@
     <string name="volume">Volume %1$d/%2$d</string>
     <string name="ongoing_channel">Playing on phone</string>
     <string name="ongoing_status">Asteri is playing on your phone</string>
+    <string name="open_channel">Open when playing</string>
+    <string name="settings">Settings</string>
+    <string name="always_on">Always-on display</string>
+    <string name="always_on_hint">Stays on screen while dimmed</string>
+    <string name="close_when_idle">Close when stopped</string>
+    <string name="close_when_idle_hint">5 minutes after playback stops</string>
+    <string name="open_on_play">Open when playing</string>
+    <string name="open_on_play_hint">When a song starts on the phone</string>
+    <string name="close_off_wrist">Close off the wrist</string>
+    <string name="close_off_wrist_hint">And stay closed while off</string>
 </resources>

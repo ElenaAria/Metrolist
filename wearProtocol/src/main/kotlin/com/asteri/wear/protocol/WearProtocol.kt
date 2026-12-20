@@ -20,8 +20,14 @@ object WearPaths {
     const val ART_REQUEST = "$PREFIX/art/get"
     const val ART = "$PREFIX/art"
 
+    /** Phone to watch: playback started, so a closed remote may open itself. */
+    const val WAKE = "$PREFIX/wake"
+
     /** Declared by the phone app in `android_wear_capabilities`. */
     const val PHONE_CAPABILITY = "asteri_phone"
+
+    /** Declared by the watch app, so the phone can find it when playback starts. */
+    const val WATCH_CAPABILITY = "asteri_watch"
 
     /** The phone stops sending updates when no heartbeat arrives for this long. */
     const val SUBSCRIPTION_TIMEOUT_MS = 75_000L
