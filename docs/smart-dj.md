@@ -32,7 +32,7 @@ On synthetic tracks between 92 and 140 BPM the tempo error stays below 0.05 % an
 - Volumes follow DJ curves: the incoming song reaches full level by the middle while the outgoing one holds, then the outgoing song falls away.
 - The bass swap moves a 200 Hz high-pass from the incoming to the outgoing song in the middle third, so the two never stack their low end. The outgoing song gets a damped echo-out unless the mix started in a quiet outro.
 
-Beatmatch mode starts the incoming song 8 seconds early at zero volume so its deck learns the beat grid. The planner then matches its tempo within 8 %, trying half and double time, and nudges it by at most 4 % until the beats line up. Sonic keeps the pitch the user chose. After the transition the song returns to its own tempo over 8 seconds. When either tempo is unknown, the transition mixes without tempo changes.
+Beatmatch mode starts the incoming song 8 seconds early at zero volume so its deck learns the beat grid. The planner then matches its tempo within 6 %, trying half and double time, and nudges it by at most 2 % until the beats line up. Live tempos are only matched at a confidence of 0.5 or more. Sonic keeps the pitch the user chose. After the transition the song keeps the matched tempo and returns to its own tempo in even steps over 60 seconds, about 0.1 % per second, which is not heard as a change of speed. The next mix starts from the tempo the audible song plays at, so no deck jumps in speed. When either tempo is unknown, the transition mixes without tempo changes.
 
 Mix style is chosen on the Smart DJ screen or in the player menu. The player menu also turns Smart DJ on for the queue that is playing, without leaving it, and offers **Mix now** while a session runs.
 
@@ -64,12 +64,14 @@ The Smart DJ screen has a song search. Picking a result starts a session with re
 
 | Family | Guess | Rules |
 | --- | --- | --- |
-| Electronic | Steady 115..152 BPM, confident grid, sparse onsets | Blends of 32 to 64 beats, phrase alignment, build-up loop, 32-beat filter sweeps for trance-like songs |
-| Hip-hop | Heavy bass at 70..100 BPM, or half-time 130..175 | 4 to 8 beats, cuts, rewinds and echo-outs, early bass swap so 808s never overlap, optional chorus entry |
-| Pop | Steady tempo without the other traits | 16-beat blends with echo-out |
-| Free tempo | Tempo stability under 0.67 | No beatmatching, echo-outs or 8-second fades at the quietest moment of the last 40 seconds |
-| Rock | Dense onsets without heavy bass | Cuts on the beat or short blends, long live endings skipped |
-| Chill | Slow and sparse | 24-second fades without bass swap, echo or three-band EQ |
+| Electronic | Steady 115..152 BPM, confident grid, sparse onsets, and an intro or outro of at least 20 seconds | Blends of 16 to 64 beats from the incoming intro, phrase alignment, build-up loop, 32-beat filter sweeps for trance-like songs |
+| Hip-hop | Bass share of 0.45 or more at 70..100 BPM, or half-time 130..175 | 8 to 16 beats, blends and cuts, echo-outs, rewinds only between two hip-hop songs, early bass swap so 808s never overlap, optional chorus entry |
+| Pop | Steady tempo without the other traits | 16- to 32-beat blends with echo-out |
+| Free tempo | Tempo stability under 0.67 | No beatmatching, echo-outs or 8-second fades at the quietest moment of the last 15 seconds before the fade must start, later seconds preferred |
+| Rock | Dense onsets without heavy bass | Short blends or cuts on the beat, long live endings skipped |
+| Chill | Slow and sparse | 14-second fades without bass swap, echo or three-band EQ |
+
+A blend is no longer than the incoming song's family allows, so a club track into a vocal pop song blends for at most 32 beats, and no blend is longer than 30 seconds. Blends carry most transitions in every family; effects are picked less often. A mix never starts before 60 % of the song or more than 45 seconds before the fade would have to start.
 
 On top of the family rules:
 
@@ -81,13 +83,13 @@ On top of the family rules:
 - **Rewind** plays the outgoing song's last seconds backwards, faster and faster, and the incoming song hits right after.
 - **Chorus entry**, off by default, cues the incoming song at its chorus.
 - **Smooth order** reorders up to six songs after the prepared next one by tempo, key, energy and genre, using the profiles of songs analyzed before. Songs Smart DJ has not analyzed keep their order.
-- **Learning** raises a style's weight for a genre when the user picks it and lowers it when the user skips out of the mix or within 15 seconds after it; it follows a third of how much earlier the user presses **Mix now** than planned, up to 30 seconds, and shortens or lengthens fades when the user drives the crossfader much faster or slower than planned.
+- **Learning** raises a style's weight for a genre when the user picks it and lowers it when the user skips out of the mix or within 15 seconds after it; it follows a third of how much earlier the user presses **Mix now** than planned, up to 12 seconds, and shortens or lengthens fades by up to 20 % when the user drives the crossfader much faster or slower than planned, within the family's blend range.
 
 Each feature has a switch under **Mix settings** on the Smart DJ screen, and learning can be reset there.
 
 ## Transition styles
 
-Each transition has a style. `SmartDjPlanner.chooseStyle` picks one from the tempos of the two songs, using a tempo learned earlier for the incoming song when there is one, and makes styles used in the last transitions less likely. The user can pick the style of the next transition on the live panel instead.
+Each transition has a style. With both songs mapped, `bestTransition` picks it from the family rules above. Before the maps are ready, `SmartDjPlanner.chooseStyle` picks only a blend, filter sweep or echo-out, because a cut, rewind or vinyl stop needs the song's structure to land well. It picks from the tempos of the two songs, using a tempo learned earlier for the incoming song when there is one, and makes styles used in the last transitions less likely. The user can pick the style of the next transition on the live panel instead.
 
 | Style | Length | What it does |
 | --- | --- | --- |
@@ -95,14 +97,14 @@ Each transition has a style. `SmartDjPlanner.chooseStyle` picks one from the tem
 | Filter sweep | 16 beats, 3 to 12 s | A high-pass rises to 1.5 kHz on the outgoing song while a low-pass opens from 300 Hz on the incoming one |
 | Echo out | 8 beats, 3 to 8 s | The outgoing deck closes its dry signal and leaves a damped echo with 0.55 feedback; the player stays up so the repeats ring out |
 | Vinyl stop | 2.5 s | The outgoing song slows to 15 % with its pitch falling, like a platter stopping, then the incoming song drops in |
-| Cut | 0.8 s | After a 1.5 s muted preroll, the switch lands on a beat of the outgoing song |
+| Cut | 0.8 s | After a 1.5 s muted preroll, the switch lands on a beat of the outgoing song, taken from the whole-song grid when it is mapped |
 | Rewind | 1.4 s | The outgoing deck plays its last seconds backwards, speeding up to 8 times, and the incoming song hits after it |
 
-Matching tempos favour blends and sweeps; tempos more than 8 % apart favour echo-out and vinyl stops, which hide the change. Beatmatching applies to blends and filter sweeps in Beatmatch mode.
+Matching tempos favour blends and sweeps; tempos more than 6 % apart favour echo-outs, which hide the change. Beatmatching applies to blends and filter sweeps in Beatmatch mode.
 
 ## Live panel
 
-While a session runs, the Smart DJ screen shows both decks with title, tempo, a light that pulses on each learned beat, a loudness meter and the position. Below them:
+While a session runs, the Smart DJ screen shows both decks with title, tempo (from the whole-song map once it is ready, so it does not move while the live analysis settles), a light that pulses on each learned beat, a loudness meter and the position. Below them:
 
 - A countdown to the next mix, or the style of the mix in progress.
 - The crossfader follows the mix. Dragging it takes over: outside a mix it starts a blend at once, and inside one it sets the position. Letting go hands the fade back to Smart DJ, which continues from that point. Reaching the end finishes the transition.

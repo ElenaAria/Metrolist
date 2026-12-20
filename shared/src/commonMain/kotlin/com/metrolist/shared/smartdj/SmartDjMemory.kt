@@ -108,9 +108,9 @@ data class SmartDjLearningState(
     companion object {
         const val MIN_WEIGHT = 0.2f
         const val MAX_WEIGHT = 3f
-        const val MAX_BIAS_MS = 30_000L
-        const val MIN_FADE_SCALE = 0.6f
-        const val MAX_FADE_SCALE = 1.5f
+        const val MAX_BIAS_MS = 12_000L
+        const val MIN_FADE_SCALE = 0.8f
+        const val MAX_FADE_SCALE = 1.25f
 
         fun decode(value: String): SmartDjLearningState {
             if (value.isBlank()) return SmartDjLearningState()

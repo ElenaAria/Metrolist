@@ -35,7 +35,7 @@ enum class SmartDjGenre {
             when (this) {
                 ELECTRONIC -> {
                     SmartDjGenreRules(
-                        minBlendBeats = 32,
+                        minBlendBeats = 16,
                         maxBlendBeats = 64,
                         beatmatch = true,
                         earlyBassSwap = false,
@@ -45,8 +45,8 @@ enum class SmartDjGenre {
 
                 HIP_HOP -> {
                     SmartDjGenreRules(
-                        minBlendBeats = 4,
-                        maxBlendBeats = 8,
+                        minBlendBeats = 8,
+                        maxBlendBeats = 16,
                         beatmatch = true,
                         earlyBassSwap = true,
                         preferred = SmartDjTransitionStyle.CUT,
@@ -56,7 +56,7 @@ enum class SmartDjGenre {
                 POP -> {
                     SmartDjGenreRules(
                         minBlendBeats = 16,
-                        maxBlendBeats = 16,
+                        maxBlendBeats = 32,
                         beatmatch = true,
                         earlyBassSwap = false,
                         preferred = SmartDjTransitionStyle.BLEND,
@@ -75,8 +75,8 @@ enum class SmartDjGenre {
 
                 ROCK -> {
                     SmartDjGenreRules(
-                        minBlendBeats = 4,
-                        maxBlendBeats = 8,
+                        minBlendBeats = 8,
+                        maxBlendBeats = 16,
                         beatmatch = false,
                         earlyBassSwap = false,
                         preferred = SmartDjTransitionStyle.CUT,
@@ -96,19 +96,32 @@ enum class SmartDjGenre {
 
     companion object {
         const val STEADY_TEMPO = 0.67f
+        private const val CLUB_SECTION_MS = 20_000L
+
+        private fun djFriendly(map: SmartDjSongMap): Boolean =
+            map.introEndMs - map.firstAudioMs >= CLUB_SECTION_MS || map.lastAudioMs - map.outroStartMs >= CLUB_SECTION_MS
 
         fun classify(map: SmartDjSongMap): SmartDjGenre {
             val bpm = map.bpm ?: return if (map.typicalEnergyDb < -24f) CHILL else UNSTEADY
             val steady = map.hasGrid && map.tempoStability >= STEADY_TEMPO
             if (!steady) return UNSTEADY
             val heavyBass = map.bassShare >= 0.35f
+            // Hip-hop needs a dominant low end; a bass-heavy pop song at the same tempo stays pop.
+            val subHeavy = map.bassShare >= 0.45f
             val denseOnsets = map.onsetDensity >= 2.6f
             return when {
-                heavyBass && (bpm in 70.0..100.0 || bpm in 130.0..175.0) && map.tempoStability < 0.9f -> HIP_HOP
-                heavyBass && bpm in 70.0..100.0 -> HIP_HOP
-                bpm in 115.0..152.0 && map.tempoStability >= 0.8f && map.confidence >= 0.5f && !denseOnsets -> ELECTRONIC
+                subHeavy && bpm in 130.0..175.0 && map.tempoStability < 0.9f && map.onsetDensity < 2.2f -> HIP_HOP
+
+                subHeavy && bpm in 70.0..100.0 -> HIP_HOP
+
+                // Club tracks are built for DJs: a long beat-only intro or outro sets them apart from dance pop.
+                bpm in 115.0..152.0 && map.tempoStability >= 0.8f && map.confidence >= 0.5f && !denseOnsets &&
+                    djFriendly(map) -> ELECTRONIC
+
                 denseOnsets && !heavyBass && bpm >= 95.0 -> ROCK
+
                 bpm < 95.0 && map.onsetDensity < 1.6f -> CHILL
+
                 else -> POP
             }
         }
