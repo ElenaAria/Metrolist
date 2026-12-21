@@ -33,9 +33,11 @@ import com.metrolist.shared.ui.components.CollectionPreviews
 import com.metrolist.shared.ui.localizedPageLoadError
 import com.metrolist.shared.ui.navigation.Screen
 import com.metrolist.shared.utils.Logger
+import com.metrolist.shared.viewmodels.ArtistCatalogEvidence
 import com.metrolist.shared.viewmodels.ArtistSubscriptionState
 import com.metrolist.shared.viewmodels.ArtistTracksLoader
 import com.metrolist.shared.viewmodels.ArtistViewModel.ArtistUiState
+import com.metrolist.shared.viewmodels.artistCatalogEvidence
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +74,7 @@ object ArtistState {
     private var artistMetadataLoadJob: Job? = null
     private var artistArtworkLoadJob: Job? = null
     private var artistArtworkRequestKey: String? = null
+    private var lastAutoAttemptedCatalogKey: String? = null
     private var artistSubscriptionJob: Job? = null
     private var artistSongsPlaybackJob: Job? = null
 
@@ -106,6 +109,7 @@ object ArtistState {
     var artistLastFmListeners by mutableStateOf<String?>(null)
     var appleMusicArtworkUrl by mutableStateOf<String?>(null)
     var appleMusicVideoUrl by mutableStateOf<String?>(null)
+    var appleMusicLogoUrl by mutableStateOf<String?>(null)
     var isAppleMusicImageLookupComplete by mutableStateOf(false)
     var lastFmImageUrl by mutableStateOf<String?>(null)
 
@@ -176,6 +180,7 @@ object ArtistState {
             artistSectionBrowseIds = emptyMap()
             appleMusicArtworkUrl = null
             appleMusicVideoUrl = null
+            appleMusicLogoUrl = null
             isAppleMusicImageLookupComplete = false
         }
         if (artistChanged) artistSubscription = ArtistSubscriptionState()
@@ -192,16 +197,23 @@ object ArtistState {
         artistMetadataLoadJob?.cancel()
         artistArtworkLoadJob?.cancel()
         artistArtworkRequestKey = null
+        lastAutoAttemptedCatalogKey = null
         if (artistChanged) artistSubscriptionJob?.cancel()
         artistLoadJob =
             AppState.scope.launch {
                 try {
                     val result = withContext(Dispatchers.IO) { GlobalYouTubeRepository.instance.getArtist(id) }
+                    if (retainedArtistId != id) return@launch
+                    val headerItem = (result.sections["header"]?.firstOrNull() as? ArtistItem)
+                    headerItem?.title?.let { name ->
+                        loadArtistLastFmMetadata(name, headerItem.id)
+                        loadAppleMusicArtwork(id, name, artistCatalogEvidence(result.sections))
+                    }
                     val subscribed =
                         database.resolveArtistSubscribed(
                             GlobalYouTubeRepository.instance,
                             id,
-                            (result.sections["header"]?.firstOrNull() as? ArtistItem)?.isSubscribed == true,
+                            headerItem?.isSubscribed == true,
                         )
                     if (retainedArtistId != id) return@launch
                     unfilteredArtistData = result.sections
@@ -231,16 +243,22 @@ object ArtistState {
                                 artistTracksState = state
                                 unfilteredArtistData = state.unfilteredSections
                                 applyBlockedContentFilter()
+                                val artistName = (artistData["header"]?.firstOrNull() as? ArtistItem)?.title
+                                val unresolved =
+                                    appleMusicArtworkUrl == null &&
+                                        appleMusicVideoUrl == null &&
+                                        appleMusicLogoUrl == null
+                                val evidence = artistCatalogEvidence(state.unfilteredSections)
+                                val evidenceKey = evidence.normalizedKey()
+                                if (artistName != null && unresolved && evidenceKey.isNotEmpty() &&
+                                    evidenceKey != lastAutoAttemptedCatalogKey
+                                ) {
+                                    loadAppleMusicArtwork(id, artistName, evidence)
+                                }
                             }
                         }
                     }
-                    val header = (artistData["header"]?.firstOrNull() as? ArtistItem)
                     subscription.applyBrowse(subscribed, subscriptionRevision)
-
-                    header?.title?.let { name ->
-                        loadArtistLastFmMetadata(name, header.id)
-                        loadAppleMusicArtwork(id, name)
-                    }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -255,17 +273,19 @@ object ArtistState {
     fun refreshAppleMusicArtwork() {
         val artistId = selectedArtistId ?: return
         val artistName = (artistData["header"]?.firstOrNull() as? ArtistItem)?.title ?: return
-        loadAppleMusicArtwork(artistId, artistName)
+        loadAppleMusicArtwork(artistId, artistName, artistCatalogEvidence(unfilteredArtistData))
     }
 
     private fun loadAppleMusicArtwork(
         artistId: String,
         artistName: String,
+        catalog: ArtistCatalogEvidence = ArtistCatalogEvidence(),
     ) {
         val requestKey =
             listOf(
                 artistId,
                 artistName,
+                catalog.normalizedKey(),
                 Settings.shared.enableAppleMusicArtistImages,
                 Settings.shared.enableAppleMusicArtistVideos,
                 Settings.shared.appleMusicArtistVideoResolution,
@@ -274,19 +294,24 @@ object ArtistState {
             ).joinToString("|")
         if (artistArtworkRequestKey == requestKey) return
         artistArtworkRequestKey = requestKey
+        lastAutoAttemptedCatalogKey = catalog.normalizedKey()
         artistArtworkLoadJob?.cancel()
         val includeImage = Settings.shared.enableAppleMusicArtistImages
+        val includeLogo = includeImage || Settings.shared.enableAppleMusicArtistVideos
         appleMusicArtworkUrl = appleMusicArtworkUrl.takeIf { includeImage }
         appleMusicVideoUrl = null
+        appleMusicLogoUrl = appleMusicLogoUrl.takeIf { includeLogo }
         isAppleMusicImageLookupComplete = !includeImage || appleMusicArtworkUrl != null
         updateAppleMusicBannerCache(artistId)
         artistArtworkLoadJob =
             AppState.scope.launch {
-                when (val result = AppState.animatedArtworkService.fetchArtistArtwork(artistName)) {
+                when (val result = AppState.animatedArtworkService.fetchArtistArtwork(artistName, catalog.songs, catalog.albums)) {
                     is ArtistArtworkFetchResult.Found -> {
                         if (retainedArtistId != artistId || artistArtworkRequestKey != requestKey) return@launch
+                        if (result.videoFailed) artistArtworkRequestKey = null
                         appleMusicArtworkUrl = result.artwork.imageUrl
                         appleMusicVideoUrl = result.artwork.videoUrl
+                        appleMusicLogoUrl = result.artwork.logoUrl
                         isAppleMusicImageLookupComplete = true
                         updateAppleMusicBannerCache(artistId)
                     }
@@ -295,6 +320,7 @@ object ArtistState {
                         if (retainedArtistId != artistId || artistArtworkRequestKey != requestKey) return@launch
                         appleMusicArtworkUrl = null
                         appleMusicVideoUrl = null
+                        appleMusicLogoUrl = null
                         isAppleMusicImageLookupComplete = true
                         updateAppleMusicBannerCache(artistId)
                     }

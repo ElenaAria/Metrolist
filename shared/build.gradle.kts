@@ -348,9 +348,9 @@ kotlin {
         }
     }
 
+    // Android compilation accepts any JDK 25: F-Droid builds with Debian's OpenJDK.
     jvmToolchain {
         languageVersion.set(JavaLanguageVersion.of(25))
-        vendor.set(jdkVendor)
     }
     applyDefaultHierarchyTemplate()
 
@@ -361,7 +361,7 @@ kotlin {
         }
         getByName("commonMain") {
             dependencies {
-                implementation("com.github.nyxiereal.glyphmind:glyphmind:0.2.0")
+                implementation("com.github.nyxiereal.glyphmind:glyphmind:0.3.0")
                 api("com.github.MetrolistGroup.innertubex:innertubex:$innerTubeXVersion")
                 api(libs.runtime)
                 api(libs.foundation)
@@ -466,6 +466,7 @@ kotlin {
                 implementation(libs.media3.exoplayer)
                 implementation(libs.media3.common)
                 implementation(libs.media3.datasource)
+                implementation(libs.media3.okhttp)
             }
         }
         // Desktop and iOS both render through Skia.
@@ -524,7 +525,12 @@ kotlin {
 }
 
 val reflectionFreeTestSuites =
-    listOf("*LocalDeviceServerTest", "*DeviceConnectManagerIntegrationTest", "*ListenTogetherManagerLifecycleTest")
+    listOf(
+        "*LocalDeviceServerTest",
+        "*DeviceConnectManagerIntegrationTest",
+        "*ListenTogetherManagerLifecycleTest",
+        "*RemoteApiServerTest",
+    )
 
 tasks.named<Test>("desktopTest") {
     filter { reflectionFreeTestSuites.forEach(::excludeTestsMatching) }
@@ -545,30 +551,106 @@ tasks.named<Test>("desktopTest") {
     )
 }
 
-val prepareComposeResourceAliases =
-    tasks.register<Sync>("prepareComposeResourceAliases") {
-        val catalog = layout.projectDirectory.dir("src/commonMain/composeResources")
-        from(catalog)
-        mapOf("in" to "id", "iw" to "he").forEach { (legacy, modern) ->
-            from(catalog.dir("values-$legacy")) { into("values-$modern") }
-        }
-        into(layout.buildDirectory.dir("generated/composeResourceAliases"))
-    }
-
 compose.resources {
     packageOfResClass = "com.metrolist.shared.generated.resources"
     publicResClass = true
-    customDirectory("commonMain", layout.dir(prepareComposeResourceAliases.map { it.destinationDir }))
 }
 
 tasks.matching { it.name == "generateResourceAccessorsForCommonMain" }.configureEach {
     outputs.cacheIf { true }
+    // Compose repeats the same qualifier sets and paths for every translated string.
+    // Share those constants and keep the original byte ranges for each translation.
+    doLast {
+        val catalogs = linkedMapOf<String, Int>()
+        val aliases = mapOf("in" to "id", "iw" to "he")
+        val block = Regex("""setOf\(\n((?: +ResourceItem\(.+\),\n)+) +\)""")
+        val item = Regex("""ResourceItem\((setOf\(.*\)), ("[^"]+\.cvr"), (\d+), (\d+)\),""")
+        val sources =
+            outputs.files.asFileTree
+                .matching { include("**/String*.commonMain.kt", "**/Plurals*.commonMain.kt") }
+                .sortedBy { it.name }
+        sources.forEach { source ->
+            val code = source.readText()
+            val compact =
+                block.replace(code) { match ->
+                    val entries =
+                        match.groupValues[1].trim().lines().map { line ->
+                            val (qualifiers, path, offset, size) =
+                                requireNotNull(item.matchEntire(line.trim())) { "Unexpected Compose resource in ${source.name}" }
+                                    .destructured
+                            val typed = qualifiers.replaceFirst("setOf(", "setOf<Qualifier>(")
+
+                            fun entry(locale: String): String {
+                                val index = catalogs.getOrPut("$locale to $path") { catalogs.size }
+                                return "$index, $offset, $size"
+                            }
+                            // The JVM and Apple platforms can use different names for the same locale.
+                            val legacy = path.substringAfter("values-").substringBefore('/')
+                            val modern = aliases[legacy]
+                            if (modern == null) {
+                                entry(typed)
+                            } else {
+                                val alternate = typed.replace("\"$legacy\"", "\"$modern\"")
+                                check(alternate != typed) { "Missing language qualifier for $path" }
+                                entry(alternate) + ", " + entry(typed)
+                            }
+                        }
+                    entries.joinToString(prefix = "stringItems(", postfix = ")")
+                }
+            check("ResourceItem(" !in compact) { "Unrecognized Compose string accessor in ${source.name}" }
+            source.writeText(compact)
+        }
+        check(catalogs.isNotEmpty()) { "No Compose string catalogs found" }
+        val first = sources.first()
+        val code =
+            first.readText().replace(
+                "import org.jetbrains.compose.resources.ResourceItem",
+                "import org.jetbrains.compose.resources.Qualifier\nimport org.jetbrains.compose.resources.ResourceItem",
+            )
+        first.writeText(
+            code +
+                """
+
+                private val stringCatalogs = arrayOf<Pair<Set<Qualifier>, String>>(
+                    ${catalogs.keys.joinToString(",\n                    ")}
+                )
+
+                internal fun stringItems(vararg entries: Int): Set<ResourceItem> = buildSet(entries.size / 3) {
+                    for (i in entries.indices step 3) {
+                        val (qualifiers, path) = stringCatalogs[entries[i]]
+                        add(ResourceItem(qualifiers, path, entries[i + 1].toLong(), entries[i + 2].toLong()))
+                    }
+                }
+                """.trimIndent(),
+        )
+    }
 }
 
 val localPropertiesFile = rootProject.file("local.properties")
 val localProperties = Properties()
 if (localPropertiesFile.exists()) {
     localPropertiesFile.inputStream().use { localProperties.load(it) }
+}
+
+val lastFmPropertiesFile = rootProject.file("lastfm.properties")
+val lastFmProperties = Properties()
+if (lastFmPropertiesFile.exists()) {
+    lastFmPropertiesFile.inputStream().use { lastFmProperties.load(it) }
+}
+val committedLastFmKey = lastFmProperties.getProperty("LASTFM_API_KEY").orEmpty().trim()
+val committedLastFmSecret = lastFmProperties.getProperty("LASTFM_SECRET").orEmpty().trim()
+
+// Shared BuildConfig is generated once. Gradle expands abbreviations and aggregate tasks
+// before this callback, so mixed builds use the reproducible values for every target.
+val buildsFoss = objects.property<Boolean>()
+gradle.taskGraph.whenReady {
+    val foss = hasTask(":androidApp:compileFossReleaseKotlin")
+    if (foss) {
+        require(committedLastFmKey.isNotEmpty() && committedLastFmSecret.isNotEmpty()) {
+            "lastfm.properties must define LASTFM_API_KEY and LASTFM_SECRET for the FOSS build"
+        }
+    }
+    buildsFoss.set(foss)
 }
 
 val generateBuildConfig =
@@ -579,7 +661,7 @@ val generateBuildConfig =
                 .get()
                 .asFile
 
-        inputs.files(localPropertiesFile)
+        inputs.files(localPropertiesFile, lastFmPropertiesFile)
 
         val lastFmKey =
             providers
@@ -587,7 +669,7 @@ val generateBuildConfig =
                 .filter { it.isNotEmpty() }
                 .orElse(providers.environmentVariable("LASTFM_API_KEY").filter { it.isNotEmpty() })
                 .orElse(providers.provider { localProperties.getProperty("LASTFM_API_KEY").orEmpty() }.filter { it.isNotEmpty() })
-                .orElse(providers.provider { "" })
+                .orElse(committedLastFmKey)
                 .get()
                 .trim()
         val lastFmSecret =
@@ -596,13 +678,12 @@ val generateBuildConfig =
                 .filter { it.isNotEmpty() }
                 .orElse(providers.environmentVariable("LASTFM_SECRET").filter { it.isNotEmpty() })
                 .orElse(providers.provider { localProperties.getProperty("LASTFM_SECRET").orEmpty() }.filter { it.isNotEmpty() })
-                .orElse(providers.provider { "" })
+                .orElse(committedLastFmSecret)
                 .get()
                 .trim()
-        val isIzzyTask = gradle.startParameter.taskNames.any { it.contains("Izzy", ignoreCase = true) }
         val isReleaseTask =
             gradle.startParameter.taskNames.any { name ->
-                name.contains("Izzy", ignoreCase = true) ||
+                name.contains("Foss", ignoreCase = true) ||
                     name.contains("Release", ignoreCase = true) ||
                     name.contains("Benchmark", ignoreCase = true) ||
                     (name.contains("package", ignoreCase = true) && !name.contains("Debug", ignoreCase = true)) ||
@@ -670,24 +751,14 @@ val generateBuildConfig =
             "ASTERI_RELAY_URL must be a plain URL"
         }
         inputs.property("asteriRelayUrl", asteriRelayUrl)
-        inputs.property("lastFmKey", lastFmKey)
-        inputs.property("lastFmSecret", lastFmSecret)
-        // shortcut: BuildConfig is per invocation, so an Izzy build leaves Lyprio out of every APK it assembles; build Izzy alone.
-        inputs.property("lyprioBaseUrl", if (isIzzyTask) "" else lyprioBaseUrl)
-        inputs.property("lyprioHmacKey", if (isIzzyTask) "" else lyprioHmacKey)
-        val sourceRevision =
-            providers
-                .gradleProperty("metrolist.sourceRevision")
-                .orElse(providers.environmentVariable("GITHUB_SHA"))
-                .map(String::trim)
-                .filter { it.matches(Regex("[0-9a-fA-F]{40}")) }
-                .orElse("")
-                .get()
+        inputs.property("lastFmKey", buildsFoss.map { if (it) committedLastFmKey else lastFmKey })
+        inputs.property("lastFmSecret", buildsFoss.map { if (it) committedLastFmSecret else lastFmSecret })
+        inputs.property("lyprioBaseUrl", buildsFoss.map { if (it) "" else lyprioBaseUrl })
+        inputs.property("lyprioHmacKey", buildsFoss.map { if (it) "" else lyprioHmacKey })
         inputs.property("appVersion", appVersion)
-        inputs.property("sourceRevision", sourceRevision)
         inputs.property("bundledLanguageTags", bundledLanguageTags.joinToString(","))
 
-        inputs.property("debug", debugValue)
+        inputs.property("debug", buildsFoss.map { metrolistDebugProp ?: xcodeDebug ?: (!it && !isReleaseTask) })
 
         outputs.dir(outputDir)
         outputs.cacheIf { false }
@@ -711,7 +782,6 @@ val generateBuildConfig =
                     const val LYPRIO_HMAC_KEY = "${inputs.properties["lyprioHmacKey"]}"
                     const val ASTERI_RELAY_URL = "${inputs.properties["asteriRelayUrl"]}"
                     const val APP_VERSION = "${inputs.properties["appVersion"]}"
-                    const val SOURCE_REVISION = "${inputs.properties["sourceRevision"]}"
                     const val BUNDLED_LANGUAGE_TAGS = "${inputs.properties["bundledLanguageTags"]}"
                     const val DEBUG = ${inputs.properties["debug"]}
                 }
@@ -925,10 +995,11 @@ tasks.withType<KotlinNativeSimulatorTest>().configureEach {
 
 tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow")
+    val androidHostTest = name == "testAndroidHostTest"
     javaLauncher.set(
         javaToolchainService.launcherFor {
             languageVersion.set(JavaLanguageVersion.of(25))
-            vendor.set(jdkVendor)
+            if (!androidHostTest) vendor.set(jdkVendor)
         },
     )
     inputs.property("runLiveLyricsTests", runLiveLyricsTests)

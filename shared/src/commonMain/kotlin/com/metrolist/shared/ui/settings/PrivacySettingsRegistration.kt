@@ -45,7 +45,7 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.components.CollectionPreviews
 import com.metrolist.shared.ui.icons.MetrolistIcons
-import com.metrolist.shared.utils.isCrashReportingAvailable
+import com.metrolist.shared.ui.screens.localizedHiddenLibraryItem
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
@@ -141,7 +141,7 @@ internal fun SettingsUiRegistryBuilder.registerPrivacySettings(host: SharedSetti
             }
         }
         group("diagnostics", stringResource(Res.string.privacy_diagnostics)) {
-            if (isCrashReportingAvailable()) {
+            if (host.crashReportingAvailable) {
                 switch(
                     id = "sentry",
                     title = stringResource(Res.string.sentry_reporting),
@@ -260,7 +260,8 @@ internal fun SettingsUiRegistryBuilder.registerPrivacySettings(host: SharedSetti
                         onClick = {},
                     )
                 } else {
-                    hiddenItems.forEach { item ->
+                    hiddenItems.forEach { storedItem ->
+                        val item = localizedHiddenLibraryItem(storedItem)
                         val typeLabel =
                             when (item.type) {
                                 HiddenLibraryItemType.AUTO -> stringResource(Res.string.hidden_item_type_auto)

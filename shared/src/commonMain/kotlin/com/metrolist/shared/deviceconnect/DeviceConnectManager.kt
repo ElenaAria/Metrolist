@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.currentCoroutineContext
@@ -161,6 +162,9 @@ class DeviceConnectManager
         @Volatile private var context: Any? = null
 
         private var server: LocalDeviceServer? = null
+
+        // An automatic port request is zero even when the listener is bound to a specific port.
+        private var appliedServerPort = 0
         private var discovery: DeviceDiscoveryController? = null
         private var httpClient: HttpClient? = null
 
@@ -286,16 +290,46 @@ class DeviceConnectManager
             enableRuntime(context)
         }
 
-        private suspend fun enableRuntime(context: Any?) =
+        fun updateServerPort(port: Int) {
+            if (port != 0 && port !in FIXED_SERVER_PORTS) return
+            if (settings.deviceConnectServerPort == port) return
+            settings.deviceConnectServerPort = port
+            scope.launch { startOrRestartRuntime(changedPort = port) }
+        }
+
+        private suspend fun enableRuntime(context: Any?) {
+            // Closing the settings screen must not cancel a restart between shutdown and binding.
+            scope.async { startOrRestartRuntime(context) }.await()
+        }
+
+        private suspend fun startOrRestartRuntime(
+            context: Any? = null,
+            changedPort: Int? = null,
+        ) {
             lifecycleMutex.withLock {
                 if (!scope.isActive) return@withLock
                 if (!settings.deviceConnectEnabled) return@withLock
-                if (_state.value.enabled) return@withLock
+                val current = _state.value
+                if (changedPort != null) {
+                    if (settings.deviceConnectServerPort != changedPort || current.requiresPermission) return@withLock
+                    if (!current.enabled && !current.serverFailed) return@withLock
+                }
+                val configuredPort =
+                    if (requestedServerPort > 0) {
+                        requestedServerPort
+                    } else {
+                        settings.deviceConnectServerPort.takeIf { it in FIXED_SERVER_PORTS } ?: 0
+                    }
+                if (current.enabled) {
+                    if (appliedServerPort == configuredPort) return@withLock
+                    withContext(NonCancellable) { disposeLocked() }
+                    if (!settings.deviceConnectEnabled) return@withLock
+                }
+                if (changedPort == null) this.context = context
                 stateMutex.withLock {
                     autoConnectRetry.clear()
                     _state.value = _state.value.copy(requiresPermission = false, serverFailed = false)
                 }
-                this.context = context
                 val identity = refreshAccountIdentity()
                 if (identity.anonymous) {
                     logInfo("Anonymous mode: pairing requires confirmation on both devices.")
@@ -306,12 +340,13 @@ class DeviceConnectManager
                 this.localInfo = local
                 localAddresses = localAddressProvider()
                 try {
-                    val actualPort = withContext(Dispatchers.Default) { startServer(requestedServerPort) }
+                    val actualPort = withContext(Dispatchers.Default) { startServer(configuredPort) }
                     if (actualPort <= 0) {
                         stateMutex.withLock { _state.value = _state.value.copy(serverFailed = true) }
                         logError("Failed to start local server.")
                         return@withLock
                     }
+                    appliedServerPort = configuredPort
                     val pairedDevices = pairedDevicesFor(identity)
 
                     stateMutex.withLock {
@@ -337,6 +372,7 @@ class DeviceConnectManager
                     throw cancelled
                 }
             }
+        }
 
         fun disable() {
             settings.deviceConnectEnabled = false
@@ -2923,6 +2959,7 @@ class DeviceConnectManager
         }
 
         companion object {
+            internal val FIXED_SERVER_PORTS = 1024..65535
             const val SERVICE_TYPE = "_metrolist-connect._tcp."
             private const val PING_INTERVAL = 5_000L
             private const val AUTO_CONNECT_YIELD = 2_000L

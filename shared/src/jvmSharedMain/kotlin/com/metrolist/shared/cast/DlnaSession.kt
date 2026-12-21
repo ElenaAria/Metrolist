@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okio.AsyncTimeout
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.xml.sax.SAXException
@@ -28,6 +29,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.time.Duration.Companion.milliseconds
@@ -41,7 +43,8 @@ internal data class DlnaDescriptor(
     val avTransportUrl: String,
     val renderingControlType: String?,
     val renderingControlUrl: String?,
-    val isSonos: Boolean = false,
+    val isSonos: Boolean,
+    val isSamsung: Boolean,
 )
 
 internal suspend fun fetchDlnaDescriptor(location: String): DlnaDescriptor =
@@ -51,7 +54,9 @@ internal suspend fun fetchDlnaDescriptor(location: String): DlnaDescriptor =
         check(response.status in 200..299) { "DLNA descriptor fetch failed with HTTP ${response.status}" }
         val document = parseXml(response.body)
         val device = document.elements("device").firstOrNull() ?: error("Missing DLNA device")
-        val isSonos = device.text("manufacturer")?.contains("Sonos", ignoreCase = true) == true
+        val manufacturer = device.text("manufacturer")
+        val isSonos = manufacturer?.contains("Sonos", ignoreCase = true) == true
+        val isSamsung = manufacturer?.contains("Samsung", ignoreCase = true) == true
         // Sonos friendlyName is "<ip> - <model> - RINCON_…"; roomName is what users recognize.
         val name =
             device.text("roomName")?.trim()?.takeIf { isSonos && it.isNotEmpty() }
@@ -67,7 +72,7 @@ internal suspend fun fetchDlnaDescriptor(location: String): DlnaDescriptor =
         val avTransportUrl = resolveLocalControlUrl(locationUri, requireNotNull(avTransport.text("controlURL")))
         val renderingType = renderingControl?.text("serviceType")
         val renderingUrl = renderingControl?.text("controlURL")?.let { resolveLocalControlUrl(locationUri, it) }
-        DlnaDescriptor(id, name, avTransportType, avTransportUrl, renderingType, renderingUrl, isSonos)
+        DlnaDescriptor(id, name, avTransportType, avTransportUrl, renderingType, renderingUrl, isSonos, isSamsung)
     }
 
 internal class DlnaSession(
@@ -79,6 +84,7 @@ internal class DlnaSession(
     private lateinit var descriptor: DlnaDescriptor
     private var pollingJob: Job? = null
     private var handoffSeekJob: Job? = null
+    private var mediaDurationMs = 0L
     private var lastPoll: TimeMark? = null
     private var lastVolumePoll: TimeMark? = null
 
@@ -129,10 +135,13 @@ internal class DlnaSession(
             lastPlayingPositionMs = null
             lastPlayingTrackUri = null
             stopRequested = false
-            // Some renderers reject full DIDL-Lite; retry with the fields every renderer accepts, then without metadata.
-            val metadataCandidates = listOf(dlnaTrackMetadata(mediaUrl, media), dlnaTrackMetadata(mediaUrl, media, minimal = true), "")
+            // The receiver may switch tracks even if the SetAVTransportURI reply never arrives.
+            synchronized(seekLock) {
+                mediaDurationMs = 0L
+                _state.value = _state.value.copy(durationMs = 0L)
+            }
             var setUriFailure: Exception? = null
-            for (didl in metadataCandidates) {
+            for (didl in dlnaMetadataCandidates(mediaUrl, media)) {
                 try {
                     soap(
                         descriptor.avTransportUrl,
@@ -153,6 +162,11 @@ internal class DlnaSession(
                 }
             }
             setUriFailure?.let { throw it }
+            synchronized(seekLock) {
+                if (closed) return@withContext
+                mediaDurationMs = media.durationMs
+                _state.value = _state.value.withAcceptedDlnaTrack(mediaDurationMs, mediaGeneration)
+            }
             normalizeSonosPlayMode()
             // Samsung and many other renderers reject Seek while STOPPED (UPnP 701), so retry it once playback starts.
             var startPositionMs = positionMs
@@ -435,7 +449,7 @@ internal class DlnaSession(
                     transportState == "STOPPED" && !stopRequested && pendingStartSeekMs != null -> pendingStartSeekMs ?: current.positionMs
                     else -> reportedPositionMs ?: current.positionMs
                 }
-            val durationMs = position.text("TrackDuration")?.let(::parseDlnaTime)?.takeIf { it > 0L } ?: current.durationMs
+            val durationMs = dlnaTrackDurationMs(mediaDurationMs, current.durationMs, position.text("TrackDuration"), descriptor.isSamsung)
             val trackUri = position.text("TrackURI")
             val transportOk = transportStatus.equals("OK", ignoreCase = true)
             val volume =
@@ -667,6 +681,19 @@ private data class LocalHttpResponse(
     }
 }
 
+private fun withDlnaSocket(request: (Socket) -> LocalHttpResponse): LocalHttpResponse =
+    Socket().use { socket ->
+        // A per-read timeout resets whenever the renderer sends another byte.
+        val deadline =
+            object : AsyncTimeout() {
+                override fun timedOut() {
+                    runCatching { socket.close() }
+                }
+            }
+        deadline.timeout(HTTP_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        deadline.withTimeout { request(socket) }
+    }
+
 private fun localHttpRequest(
     uri: URI,
     method: String,
@@ -688,7 +715,7 @@ private fun localHttpRequest(
     // URI.host keeps the brackets around IPv6 literals.
     val bareHost = uri.host.removeSurrounding("[", "]")
     val host = if (bareHost.contains(':')) "[$bareHost]" else bareHost
-    return Socket().use { socket ->
+    return withDlnaSocket { socket ->
         socket.connect(InetSocketAddress(address, port), HTTP_TIMEOUT_MS)
         socket.soTimeout = HTTP_TIMEOUT_MS
         val output = BufferedOutputStream(socket.getOutputStream())
@@ -875,10 +902,13 @@ internal suspend fun sonosGroupDevices(speakers: List<CastDevice>): List<CastDev
                 check(response.status in 200..299) { "Sonos topology request failed with HTTP ${response.status}" }
                 val state = parseXml(response.body).text("ZoneGroupState") ?: error("Missing ZoneGroupState")
                 parseSonosZoneGroups(state).mapNotNull { zone ->
+                    val id = "dlna:${zone.coordinatorId}"
+                    // A known coordinator can still be reached when its topology entry omits Location.
+                    speakers.firstOrNull { it.id == id }?.let { return@mapNotNull it.copy(name = zone.name) }
                     runCatching {
                         val uri = validatedLocalHttpUri(zone.location)
                         CastDevice(
-                            id = "dlna:${zone.coordinatorId}",
+                            id = id,
                             name = zone.name,
                             protocol = CastProtocol.SONOS,
                             host = uri.host,

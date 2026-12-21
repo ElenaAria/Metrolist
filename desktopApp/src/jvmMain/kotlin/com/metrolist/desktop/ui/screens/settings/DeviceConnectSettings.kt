@@ -28,6 +28,7 @@ internal fun rememberDeviceConnectSettingsHost(): DeviceConnectSettingsHost {
         },
         onUpdateName = manager::updateDeviceName,
         onUpdateRelayUrl = manager::updateRelayUrl,
+        onUpdateServerPort = manager::updateServerPort,
         onRescan = manager::rescan,
         onConnectDirect = manager::connectDirect,
         onPair = manager::pair,

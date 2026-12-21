@@ -7,10 +7,10 @@ Asteri builds its own Android and Windows packages; Metrolist's release pipeline
 Phone (`Asteri.apk`) and watch (`Asteri-Watch.apk`) release APKs are signed with Asteri's own release key. The key and its password stay with the owner, never in the repository. Build with `KEYSTORE_PATH`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` set:
 
 ```bash
-./gradlew :androidApp:assembleRelease :wearApp:assembleRelease
+./gradlew :androidApp:assembleStandardRelease :wearApp:assembleRelease
 ```
 
-The in-app updater reads releases from `ElenaAria/Metrolist` and installs the asset named `Asteri.apk`. Raise `appVersion` in `gradle.properties` and `versionCode` in `androidApp/build.gradle.kts` for every release.
+Asteri ships the `standard` flavor: the updater and the watch bridge need it. The in-app updater reads releases from `ElenaAria/Metrolist` and installs the asset named `Asteri.apk`. Raise `appVersion` in `gradle.properties` and `versionCode` in `androidApp/build.gradle.kts` for every release.
 
 ## Windows
 

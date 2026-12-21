@@ -1933,6 +1933,91 @@
       "type": "kotlinx.io.RefCountingCopyTracker"
     },
     {
+      "type": "kotlinx.serialization.json.JsonArray",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonArray$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonElement",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonElement$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonLiteral"
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonNull",
+      "fields": [
+        {
+          "name": "INSTANCE"
+        }
+      ],
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonObject",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonObject$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonPrimitive",
+      "fields": [
+        {
+          "name": "Companion"
+        }
+      ]
+    },
+    {
+      "type": "kotlinx.serialization.json.JsonPrimitive$Companion",
+      "methods": [
+        {
+          "name": "serializer",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "long"
     },
     {
@@ -3863,6 +3948,18 @@
       ]
     },
     {
+      "type": "sun.awt.image.ImageRepresentation",
+      "jniAccessible": true,
+      "fields": [
+        {
+          "name": "numSrcLUT"
+        },
+        {
+          "name": "srcLUTtransIndex"
+        }
+      ]
+    },
+    {
       "type": "sun.awt.image.IntegerComponentRaster",
       "jniAccessible": true,
       "fields": [
@@ -3899,7 +3996,15 @@
     },
     {
       "type": "sun.java2d.InvalidPipeException",
-      "jniAccessible": true
+      "jniAccessible": true,
+      "methods": [
+        {
+          "name": "<init>",
+          "parameterTypes": [
+            "java.lang.String"
+          ]
+        }
+      ]
     },
     {
       "type": "sun.java2d.NullSurfaceData",
@@ -4778,6 +4883,11 @@
     },
     {
       "type": "sun.security.x509.CRLDistributionPointsExtension",
+      "fields": [
+        {
+          "name": "NAME"
+        }
+      ],
       "methods": [
         {
           "name": "<init>",

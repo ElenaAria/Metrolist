@@ -66,11 +66,24 @@ interface PlayerSession {
 
     fun setPlaybackSpeed(speed: Float)
 
+    val podcastSeekActive: StateFlow<Boolean>? get() = null
+
     fun skipToNext()
 
     fun skipToPrevious()
 
-    fun skipToQueueEntry(entryKey: Long)
+    fun skipToNextTrack() {
+        skipToNext()
+    }
+
+    fun skipToPreviousTrack() {
+        skipToPrevious()
+    }
+
+    fun skipToQueueEntry(
+        entryKey: Long,
+        backward: Boolean = false,
+    )
 
     fun cycleRepeatMode()
 
@@ -134,6 +147,8 @@ interface PlayerSession {
     )
 
     fun stopAfterCurrentSong(fadeOut: Boolean)
+
+    fun stopAtEndOfPlaylist(fadeOut: Boolean)
 
     fun cancelSleepTimer()
 

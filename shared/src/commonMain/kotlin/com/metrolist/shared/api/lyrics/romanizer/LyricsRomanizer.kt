@@ -12,13 +12,16 @@ import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
+import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
-import io.ktor.http.isSuccess
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import meow.nyx.glyphmind.DictionaryPacks
 import meow.nyx.glyphmind.LanguageDetector
+import meow.nyx.glyphmind.containsJapaneseKanji
 import meow.nyx.glyphmind.LyricsRomanizer as GlyphmindRomanizer
 import meow.nyx.glyphmind.WordTimestamp as GlyphmindWord
 
@@ -80,12 +83,38 @@ object LyricsRomanizer {
         words: List<WordTimestamp>,
         enabledLanguages: Set<String>,
         cyrillicByLine: Boolean,
-    ): Pair<String, List<WordTimestamp>>? =
-        engine()
-            .romanizeWords(fullText, line, words.map(WordTimestamp::toGlyphmind), enabledLanguages, cyrillicByLine)
+        dictionariesReady: Boolean,
+    ): Pair<String, List<WordTimestamp>>? {
+        val romanizer = engine()
+
+        suspend fun romanizeVocal(
+            source: String,
+            vocal: List<WordTimestamp>,
+        ) = romanizer
+            .romanizeWords(fullText, source, vocal.map(WordTimestamp::toGlyphmind), enabledLanguages, cyrillicByLine)
             ?.let { (text, romanized) ->
-                text to words.mapIndexed { index, word -> word.copy(text = romanized[index].text) }
+                text to vocal.mapIndexed { index, word -> word.copy(text = romanized[index].text) }
             }
+
+        if (words.none { it.isBackground } || words.all { it.isBackground }) return romanizeVocal(line, words)
+
+        // Glyphmind joins all input words before aligning syllables, even across vocal boundaries.
+        val (backing, lead) = words.partition(WordTimestamp::isBackground)
+        val leadRoman = romanizeVocal(line, lead)
+        val backingLine = backing.joinToString("") { it.text + if (it.hasTrailingSpace) " " else "" }.trim()
+        val backingRoman = romanizeVocal(backingLine, backing)
+        if (leadRoman == null && backingRoman == null) return null
+
+        fun vocalWords(result: List<WordTimestamp>): List<WordTimestamp> {
+            // A partial reading can shift syllables, so retry the whole vocal if Han characters remain.
+            if (dictionariesReady || result.none { containsJapaneseKanji(it.text) }) return result
+            return result.map { it.copy(romanizationPending = true) }
+        }
+
+        val leadWords = vocalWords(leadRoman?.second ?: lead).iterator()
+        val backingWords = vocalWords(backingRoman?.second ?: backing).iterator()
+        return (leadRoman?.first ?: line) to words.map { if (it.isBackground) backingWords.next() else leadWords.next() }
+    }
 
     fun alignRomanizationAnchors(
         fullText: String,
@@ -106,16 +135,34 @@ internal fun createGlyphmindDictionaries(
     storageDirectory: String,
     httpClient: HttpClient,
 ): DictionaryPacks =
-    DictionaryPacks(storageDirectory) { pack ->
+    DictionaryPacks(storageDirectory) { pack, range ->
+        // Glyphmind keeps completed ranges, so each request only needs to fit its own timeout on slow connections.
         httpClient
             .prepareGet(pack.url) {
+                header(HttpHeaders.Range, "bytes=${range.first}-${range.last}")
                 timeout {
                     requestTimeoutMillis = 60_000
                     socketTimeoutMillis = 30_000
                 }
             }.execute { response ->
-                check(response.status.isSuccess()) { "Dictionary request failed: ${response.status}" }
-                checkNotNull(response.bodyAsBytesLimited(pack.size.toInt())) { "Dictionary exceeds pinned size" }
+                val wholePack = range.first == 0L && range.last == pack.size - 1
+                val matchesRange =
+                    when (response.status) {
+                        HttpStatusCode.PartialContent -> {
+                            response.headers[HttpHeaders.ContentRange]?.startsWith("bytes ${range.first}-${range.last}/") == true
+                        }
+
+                        HttpStatusCode.OK -> {
+                            wholePack
+                        }
+
+                        else -> {
+                            false
+                        }
+                    }
+                check(matchesRange) { "Dictionary range request failed: ${response.status}" }
+                val length = (range.last - range.first + 1).toInt()
+                checkNotNull(response.bodyAsBytesLimited(length)) { "Dictionary range exceeds its length" }
             }
     }
 

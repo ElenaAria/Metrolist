@@ -5,6 +5,12 @@ import java.nio.file.Files
 
 val appVersion = providers.gradleProperty("appVersion").get()
 
+// Metrolist Manager installs a portable ZIP only when this matches its own architecture.
+val windowsManifestArchitecture =
+    providers.gradleProperty("metrolist.desktop.arch").orElse(System.getProperty("os.arch")).get().lowercase().let {
+        if (it.contains("aarch64") || it.contains("arm64")) "aarch64" else "x86_64"
+    }
+
 tasks.register("createAppImageLocal") {
     group = "distribution"
     description = "Creates an AppImage using local appimagetool (downloads it if missing)."
@@ -16,6 +22,7 @@ tasks.register("createAppImageLocal") {
     val packageAppDir = file("${layout.buildDirectory.get()}/compose/binaries/main-release/app/Asteri")
     val appDir = file("${layout.buildDirectory.get()}/appimage/Asteri.AppDir")
     val outFile = rootProject.file("dist/Asteri.AppImage")
+    val updateInformation = providers.environmentVariable("METROLIST_APPIMAGE_UPDATE_INFORMATION").orNull
 
     doFirst {
         toolsDir.mkdirs()
@@ -79,23 +86,27 @@ MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;
     }
 
     doLast {
+        val updateArguments =
+            updateInformation?.takeIf { it.isNotBlank() }?.let { listOf("--updateinformation", it) }.orEmpty()
         val processBuilder =
             ProcessBuilder(
-                appImageTool.absolutePath,
-                "--appimage-extract-and-run",
-                "--comp",
-                "zstd",
-                "--mksquashfs-opt",
-                "-b",
-                "--mksquashfs-opt",
-                "1048576",
-                "--mksquashfs-opt",
-                "-Xcompression-level",
-                "--mksquashfs-opt",
-                "19",
-                appDir.absolutePath,
-                outFile.absolutePath,
+                listOf(
+                    appImageTool.absolutePath,
+                    "--appimage-extract-and-run",
+                    "--comp",
+                    "zstd",
+                    "--mksquashfs-opt",
+                    "-b",
+                    "--mksquashfs-opt",
+                    "1048576",
+                    "--mksquashfs-opt",
+                    "-Xcompression-level",
+                    "--mksquashfs-opt",
+                    "19",
+                ) + updateArguments + listOf(appDir.absolutePath, outFile.absolutePath),
             )
+        // appimagetool writes its zsync to the working directory.
+        processBuilder.directory(outFile.parentFile)
         processBuilder.environment().remove("SOURCE_DATE_EPOCH")
         val process = processBuilder.inheritIO().start()
 
@@ -103,6 +114,8 @@ MimeType=x-scheme-handler/metrolist;x-scheme-handler/metrolist-auth;
         if (exitCode != 0) {
             throw GradleException("appimagetool failed with exit code $exitCode")
         }
+        // The zsync names the unpublished file; releases regenerate it for the published name.
+        File("${outFile.absolutePath}.zsync").delete()
 
         outFile.setExecutable(true, false)
     }
@@ -290,7 +303,16 @@ if [ "$has_wayland" = "1" ] && [ "${METROLIST_USE_WAYLAND:-}" != "0" ] &&
     export METROLIST_WAYLAND_SUPERVISOR_PID="$$"
     export METROLIST_WAYLAND_ATTEMPT_FILE="$attempt_file"
     trap 'rm -f -- "$attempt_file"' EXIT
-    env --default-signal=INT sh -c 'exec "$@"' metrolist-launch "$DIR/Asteri.bin" "$@" &
+    (
+        # Reset SIGINT for the background process and its restarts. Ubuntu ships GNU env as gnuenv.
+        for env_cmd in env gnuenv; do
+            if "$env_cmd" --default-signal=INT true 2>/dev/null; then
+                exec "$env_cmd" --default-signal=INT sh -c 'exec "$@"' metrolist-launch "$DIR/Asteri.bin" "$@"
+            fi
+        done
+        trap - INT
+        exec "$DIR/Asteri.bin" "$@"
+    ) &
     child=$!
     trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 143' TERM
     trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 130' INT
@@ -330,9 +352,11 @@ fun registerWindowsPortableArchive(
 ) {
     val manifestFile = layout.buildDirectory.file("windows-portable/$buildType/install-manifest.json")
     val manifestVersion = appVersion
+    val manifestArchitecture = windowsManifestArchitecture
     val generateManifest =
         tasks.register("generate${buildType}WindowsInstallManifest") {
             inputs.property("version", manifestVersion)
+            inputs.property("architecture", manifestArchitecture)
             outputs.file(manifestFile)
             doLast {
                 val output = manifestFile.get().asFile
@@ -343,7 +367,7 @@ fun registerWindowsPortableArchive(
                         "appId" to "com.metrolist.desktop",
                         "version" to manifestVersion,
                         "platform" to "windows",
-                        "architecture" to "x86_64",
+                        "architecture" to manifestArchitecture,
                         "launcher" to "Asteri.exe",
                     )
                 output.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)) + "\n")

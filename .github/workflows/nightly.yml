@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       value: ${{ steps.version.outputs.value }}
+      installer: ${{ steps.version.outputs.installer }}
       changed: ${{ steps.changed.outputs.value }}
     steps:
       - name: Check out repository
@@ -38,6 +39,9 @@ jobs:
           version="$(sed -n 's/^appVersion=//p' gradle.properties)"
           # Build metadata keeps nightlies equal to their base release in update checks, unlike a prerelease suffix.
           echo "value=${version%%+*}+${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          # The Windows installer handles only stable base versions, so an alpha's nightly ships without it.
+          [[ "${version%%+*}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && installer=true || installer=false
+          echo "installer=$installer" >> "$GITHUB_OUTPUT"
 
       - name: Skip a scheduled run when main has not moved
         id: changed
@@ -90,6 +94,7 @@ jobs:
       flex-scheduling: ${{ github.event_name == 'schedule' }}
       platform: linux-x64
       app-version: ${{ needs.version.outputs.value }}
+      appimage-update-information: gh-releases-zsync|${{ github.repository_owner }}|${{ github.event.repository.name }}|nightly|Metrolist-Desktop-linux-x64.AppImage.zsync
     secrets:
       LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
       LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
@@ -111,6 +116,19 @@ jobs:
       LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
       LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
       LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+
+  # Registered Windows installs on the nightly channel update in place through this installer.
+  windows-manager:
+    needs: [version, windows]
+    if: needs.version.outputs.installer == 'true'
+    uses: ./.github/workflows/reusable-windows-manager.yml
+    permissions:
+      contents: read
+    with:
+      architectures: '["x64"]'
+      flex-scheduling: ${{ github.event_name == 'schedule' }}
+      version: ${{ needs.version.outputs.value }}
+      portable-artifact: desktop-native-windows-x64
 
   macos:
     needs: version
@@ -172,46 +190,20 @@ jobs:
           APP_VERSION: ${{ needs.version.outputs.value }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENROUTER_MODEL: z-ai/glm-5.3-flash
-          PROMPT: >-
-            You write release notes for Metrolist, a YouTube Music client for Android, desktop and iOS.
-            The input is a list of Conventional Commit subjects with short hashes.
-            Write a short Markdown list of the changes users will notice under the subheadings
-            "### New", "### Fixed" and "### Improved", leaving out empty subheadings.
-            Combine all commits about the same feature, screen or component into one bullet
-            that starts with the area's name, such as "Import:" or "Lyrics:", followed by its
-            changes as brief comma-separated phrases of a few words, not full sentences.
-            End each bullet with all of its short hashes in parentheses. Leave out CI, build,
-            test, docs, refactor and chore commits unless users would notice them.
-            Output only the subheadings and bullets, without an introduction, conclusion or emoji.
-            If no commit is user-facing, output exactly: Internal changes only.
         run: |
           set -euo pipefail
-          summarise() {
-            [[ -n "${OPENROUTER_API_KEY:-}" ]] || return 1
-            jq -nc --arg model "$OPENROUTER_MODEL" --arg prompt "$PROMPT" --arg commits "$1" \
-              '{model: $model, reasoning: {effort: "low"}, messages: [{role: "system", content: $prompt}, {role: "user", content: $commits}]}' |
-              curl -fsS --max-time 240 https://openrouter.ai/api/v1/chat/completions \
-                -H "Authorization: Bearer $OPENROUTER_API_KEY" -H 'Content-Type: application/json' --data @- |
-              jq -er '.choices[0].message.content | select(length > 0)'
-          }
           section() {
-            local heading="$1" commits summary
+            local heading="$1" commits
             shift
-            commits="$(git log --first-parent --format='* %s (%h)' "$@")"
+            commits="$(git log -n 51 --first-parent --format='* %s (%h)' "$@")"
             printf '\n## %s\n\n' "$heading"
             if [[ -z "$commits" ]]; then
               printf 'No changes.\n'
-            elif summary="$(summarise "$commits")"; then
-              printf '%s\n' "$summary"
-              summarised=true
             else
               head -n 50 <<< "$commits"
               (( $(wc -l <<< "$commits") <= 50 )) || printf '\nOnly the latest 50 first-parent commits are shown.\n'
             fi
           }
-          summarised=false
           # The nightly tag never moves, so the previous build is read back from the notes it published.
           previous="$(gh release view nightly --json body \
             --jq '.body | capture("built from \\[(?<sha>[0-9a-f]{40})\\]").sha' 2>/dev/null)" || previous=""
@@ -227,9 +219,6 @@ jobs:
               # By date, because release tags need not be ancestors of main after a history rewrite.
               section "Changes since ${release%%$'\t'*}" --since="${release#*$'\t'}" "$GITHUB_SHA"
             fi
-            if [[ "$summarised" == true ]]; then
-              printf '\nSummarised from commit messages by %s.\n' "$OPENROUTER_MODEL"
-            fi
           } > "$RUNNER_TEMP/nightly-notes.md"
 
       - name: Upload nightly notes
@@ -241,7 +230,14 @@ jobs:
 
   publish:
     name: Publish nightly prerelease
-    needs: [version, notes, android, linux, windows, macos, ios]
+    needs: [version, notes, android, linux, windows, windows-manager, macos, ios]
+    # A skipped installer is allowed only when the version job ruled it out.
+    if: >-
+      !cancelled()
+      && needs.notes.result == 'success' && needs.android.result == 'success' && needs.linux.result == 'success'
+      && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.ios.result == 'success'
+      && (needs.windows-manager.result == 'success'
+        || (needs.windows-manager.result == 'skipped' && needs.version.outputs.installer == 'false'))
     runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2604;scheduling=flex' || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 10
     permissions:
@@ -271,6 +267,13 @@ jobs:
           name: desktop-native-windows-x64
           path: artifacts/windows
 
+      - name: Download Windows x64 installer
+        if: needs.version.outputs.installer == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-windows-manager
+          path: artifacts/windows-installer
+
       - name: Download macOS arm64 DMG
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -283,28 +286,41 @@ jobs:
           name: nightly-ios
           path: artifacts/ios
 
+      - name: Install zsync
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsync
+
       - name: Prepare nightly assets
         shell: bash
+        env:
+          INSTALLER: ${{ needs.version.outputs.installer }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           apks=(artifacts/android/*.apk)
           appimages=(artifacts/linux/*.AppImage)
           zips=(artifacts/windows/*.zip)
+          installers=(artifacts/windows-installer/*.exe)
           dmgs=(artifacts/macos/*.dmg)
           ipas=(artifacts/ios/*.ipa)
-          [[ ${#apks[@]} -eq 1 && ${#appimages[@]} -eq 1 && ${#zips[@]} -eq 1 && ${#dmgs[@]} -eq 1 && ${#ipas[@]} -eq 1 ]] || {
-            echo "Expected one signed APK, one native AppImage, one native portable ZIP, one macOS DMG and one iOS IPA" >&2
+          expected_installers=0
+          [[ "$INSTALLER" != true ]] || expected_installers=1
+          [[ ${#apks[@]} -eq 1 && ${#appimages[@]} -eq 1 && ${#zips[@]} -eq 1 && ${#installers[@]} -eq $expected_installers && ${#dmgs[@]} -eq 1 && ${#ipas[@]} -eq 1 ]] || {
+            echo "Expected one signed APK, one native AppImage, one native portable ZIP, $expected_installers Windows installer, one macOS DMG and one iOS IPA" >&2
             exit 1
           }
-          for file in "${apks[0]}" "${appimages[0]}" "${zips[0]}" "${dmgs[0]}" "${ipas[0]}"; do
+          for file in "${apks[0]}" "${appimages[0]}" "${zips[0]}" "${installers[@]}" "${dmgs[0]}" "${ipas[0]}"; do
             test -s "$file" || { echo "Empty nightly asset: $file" >&2; exit 1; }
           done
           # Fixed names, so latest-nightly download links never change; the release notes carry the version.
           mkdir nightly-assets
           cp "${apks[0]}" nightly-assets/Metrolist.apk
           cp "${appimages[0]}" nightly-assets/Metrolist-Desktop-linux-x64.AppImage
+          # AppImageUpdate fetches this through the update information embedded at build time.
+          (cd nightly-assets && zsyncmake -u Metrolist-Desktop-linux-x64.AppImage -o Metrolist-Desktop-linux-x64.AppImage.zsync Metrolist-Desktop-linux-x64.AppImage)
           cp "${zips[0]}" nightly-assets/Metrolist-Desktop-windows.zip
+          [[ "$INSTALLER" != true ]] || cp "${installers[0]}" nightly-assets/Metrolist-Installer-windows-x64.exe
           cp "${dmgs[0]}" nightly-assets/Metrolist-Desktop-macos-arm64.dmg
           cp "${ipas[0]}" nightly-assets/Metrolist.ipa
 

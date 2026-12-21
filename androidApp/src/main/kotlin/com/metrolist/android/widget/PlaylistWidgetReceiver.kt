@@ -10,9 +10,9 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.os.Bundle
 import com.metrolist.android.App
-import kotlinx.coroutines.CoroutineScope
+import com.metrolist.android.utils.launchAsync
+import com.metrolist.shared.widget.WidgetPlaylistTargetType
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -23,14 +23,18 @@ class PlaylistWidgetReceiver :
     private val widgetManager: MetrolistWidgetManager by inject()
 
     override fun onEnabled(context: Context) {
-        CoroutineScope(Dispatchers.Main).launch {
-            (context.applicationContext as App).startup.await()
-            playlistWidgetManager.updateObservation()
-        }
+        refreshObservation(context)
     }
 
     override fun onDisabled(context: Context) {
-        playlistWidgetManager.stopObservation()
+        refreshObservation(context)
+    }
+
+    private fun refreshObservation(context: Context) {
+        launchAsync(Dispatchers.IO) {
+            (context.applicationContext as App).startup.await()
+            playlistWidgetManager.updateObservation()
+        }
     }
 
     override fun onUpdate(
@@ -77,11 +81,11 @@ class PlaylistWidgetReceiver :
         const val EXTRA_TARGET_ID = "playlist_widget_target_id"
         const val EXTRA_TARGET_TITLE = "playlist_widget_target_title"
 
-        const val TARGET_TYPE_LOCAL = "local"
-        const val TARGET_TYPE_ONLINE = "online"
-        const val TARGET_TYPE_LIKED = "liked"
-        const val TARGET_TYPE_DOWNLOADED = "downloaded"
-        const val TARGET_TYPE_COLLECTION = "collection"
-        const val TARGET_TYPE_TOP = "top"
+        const val TARGET_TYPE_LOCAL = WidgetPlaylistTargetType.LOCAL
+        const val TARGET_TYPE_ONLINE = WidgetPlaylistTargetType.ONLINE
+        const val TARGET_TYPE_LIKED = WidgetPlaylistTargetType.LIKED
+        const val TARGET_TYPE_DOWNLOADED = WidgetPlaylistTargetType.DOWNLOADED
+        const val TARGET_TYPE_COLLECTION = WidgetPlaylistTargetType.COLLECTION
+        const val TARGET_TYPE_TOP = WidgetPlaylistTargetType.TOP
     }
 }

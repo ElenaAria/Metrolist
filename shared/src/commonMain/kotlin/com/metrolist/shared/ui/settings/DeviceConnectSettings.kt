@@ -38,12 +38,20 @@ data class DeviceConnectSettingsHost(
     val onRequestPermission: () -> Unit = {},
     val onUpdateName: (String) -> Unit,
     val onUpdateRelayUrl: (String) -> Unit,
+    val onUpdateServerPort: (Int) -> Unit,
     val onRescan: () -> Unit,
     val onConnectDirect: (String) -> Unit,
     val onPair: (String) -> Unit,
     val onCancelPairing: (String) -> Unit,
     val onForget: (String) -> Unit,
 )
+
+private fun parseServerPort(input: String): Int? {
+    val text = input.trim()
+    if (text.isEmpty() || text == "0") return 0
+    if (text.any { it !in '0'..'9' }) return null
+    return text.toIntOrNull()?.takeIf { it in DeviceConnectManager.FIXED_SERVER_PORTS }
+}
 
 @Composable
 @NonRestartableComposable
@@ -94,6 +102,24 @@ internal fun SettingsUiRegistryBuilder.deviceConnectPage(host: DeviceConnectSett
                 value = relayUrl,
                 placeholder = stringResource(Res.string.device_connect_relay_hint),
             ) { host.onUpdateRelayUrl(it.trim()) }
+            val fixedPort =
+                Settings.shared.deviceConnectServerPort
+                    .takeIf { it in DeviceConnectManager.FIXED_SERVER_PORTS }
+                    ?.toString()
+            val portHint = stringResource(Res.string.device_connect_server_port_hint)
+            text(
+                id = "deviceConnectServerPort",
+                title = stringResource(Res.string.device_connect_server_port_label),
+                description =
+                    fixedPort ?: if (state.serverRunning) {
+                        stringResource(Res.string.device_connect_server_port_auto_active, state.serverPort)
+                    } else {
+                        stringResource(Res.string.device_connect_server_port_auto)
+                    },
+                value = fixedPort.orEmpty(),
+                placeholder = portHint,
+                textError = { if (parseServerPort(it) == null) portHint else null },
+            ) { parseServerPort(it)?.let(host.onUpdateServerPort) }
             if (state.serverRunning) {
                 action(
                     id = "deviceConnectThisDevice",
