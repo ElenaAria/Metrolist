@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   build:
+    # Metrolist's own pipeline: it needs runners and secrets an Asteri fork does not have.
+    if: github.repository_owner == 'MetrolistGroup'
     name: ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90

@@ -17,7 +17,8 @@ concurrency:
 jobs:
   version:
     name: Resolve nightly version
-    if: github.ref == 'refs/heads/main'
+    # Metrolist's own pipeline: it needs runners and secrets an Asteri fork does not have.
+    if: github.repository_owner == 'MetrolistGroup' && (github.ref == 'refs/heads/main')
     runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2604;scheduling=flex' || 'blacksmith-2vcpu-ubuntu-2604' }}
     timeout-minutes: 5
     outputs:

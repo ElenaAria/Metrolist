@@ -1,0 +1,108 @@
+name: Asteri Windows
+
+# Builds the portable Windows package. A version tag (vMAJOR.MINOR.PATCH) attaches it to that GitHub release;
+# a manual run keeps it as a workflow artifact.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: asteri-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows ZIP
+    runs-on: windows-latest
+    # A cold run builds FFmpeg with MSVC before the app; later runs restore it from the cache.
+    timeout-minutes: 150
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Prepare desktop FFmpeg
+        uses: ./.github/actions/desktop-ffmpeg
+        with:
+          platform: windows-x86_64
+
+      - name: Prepare CI Gradle
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: asteri-desktop-windows
+          persist-configuration-cache: 'false'
+
+      - name: Generate installer icons
+        uses: ./.github/actions/generate-icons
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: metro-wv2-helper/global.json
+
+      - name: Build Windows login helper
+        shell: pwsh
+        working-directory: metro-wv2-helper
+        run: |
+          $output = "../desktopApp/src/desktopMain/resources/windows"
+          dotnet publish "metro-wv2-helper.csproj" --configuration Release --runtime win-x64 --self-contained true --output $output -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -p:PublishReadyToRun=true
+          if ($LASTEXITCODE -ne 0) { throw "Windows login helper build failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $output "metro-wv2-helper.exe") -PathType Leaf)) { throw "Windows login helper was not produced" }
+
+      - name: Build Windows portable package
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :desktopApp:assembleWindowsRelease \
+            -Pmetrolist.debug=false \
+            -Pmetrolist.verifyPackaging=false \
+            -Pmetrolist.desktop.arch=x86_64 \
+            --no-daemon \
+            --no-configuration-cache
+          version="$(sed -n 's/^appVersion=//p' gradle.properties)"
+          mv dist/Asteri-Windows.zip "dist/Asteri-$version-windows.zip"
+          echo "PACKAGE=dist/Asteri-$version-windows.zip" >> "$GITHUB_ENV"
+
+      - name: Check the package
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($env:PACKAGE)
+          try {
+            if ($null -eq ($zip.Entries | Where-Object FullName -eq "Asteri.exe")) { throw "The package is missing Asteri.exe" }
+          } finally {
+            $zip.Dispose()
+          }
+
+      - name: Upload package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asteri-windows
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # A release made on GitHub pushes its tag first; give the release a moment to appear before making a draft.
+          for _ in $(seq 1 30); do
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            sleep 10
+          done
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Asteri ${TAG#v}" --notes ""
+          fi
+          gh release upload "$TAG" "$PACKAGE" --repo "$GITHUB_REPOSITORY" --clobber
