@@ -2,6 +2,7 @@ package com.metrolist.android.playback
 
 import android.net.Uri
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -369,6 +370,7 @@ class MediaSessionPlayer(
 ) : Player {
     companion object {
         const val TAG = "MediaSessionPlayer"
+        private const val FOLLOWED_VOLUME_HOLD_MS = 1_000L
     }
 
     private val listeners = CopyOnWriteArraySet<Player.Listener>()
@@ -376,6 +378,21 @@ class MediaSessionPlayer(
 
     private val podcastPresses = PodcastSkipPresses()
     private val remoteVolumeTracker = RemoteVolumeTracker(remotePlaybackState?.value?.volume)
+
+    // The volume last asked of a followed device and when, so quick key presses add up before its answer arrives.
+    private var requestedFollowedVolume: Pair<Float, Long>? = null
+
+    /** Volume of the cast receiver or the Device Connect target the volume keys control, or null for this phone's own. */
+    private val controlledVolume: Float?
+        get() = remotePlaybackState?.value?.takeIf { it.isConnected }?.volume ?: followedVolume()
+
+    private fun followedVolume(): Float? {
+        if (!isDeviceConnectFollowing()) return null
+        return requestedFollowedVolume
+            ?.takeIf { (_, requestedAt) -> SystemClock.elapsedRealtime() - requestedAt < FOLLOWED_VOLUME_HOLD_MS }
+            ?.first ?: musicPlayer.volume.value
+    }
+
     private val timelineCache = MediaSessionTimelineCache(artworkUri)
     private var publishedTimeline: Timeline? = null
     private val currentItemCache = MediaSessionItemCache(artworkUri)
@@ -594,6 +611,19 @@ class MediaSessionPlayer(
                 listeners.forEach { it.onAvailableCommandsChanged(getAvailableCommands()) }
                 publishTimeline(Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
             }
+        }
+        scope.launch {
+            AndroidDeviceConnect.manager.remote.state
+                .combine(musicPlayer.volume) { _, volume -> volume.takeIf { isDeviceConnectFollowing() } }
+                .distinctUntilChanged()
+                .collect { volume ->
+                    if (volume != null) remoteVolumeTracker.observe(volume) else requestedFollowedVolume = null
+                    listeners.forEach { listener ->
+                        listener.onDeviceInfoChanged(getDeviceInfo())
+                        listener.onDeviceVolumeChanged(getDeviceVolume(), isDeviceMuted)
+                        listener.onAvailableCommandsChanged(getAvailableCommands())
+                    }
+                }
         }
         remotePlaybackState?.let { state ->
             scope.launch {
@@ -912,7 +942,7 @@ class MediaSessionPlayer(
     override fun getCurrentCues(): CueGroup = CueGroup.EMPTY_TIME_ZERO
 
     override fun getDeviceInfo(): DeviceInfo =
-        if (remotePlaybackState?.value?.isConnected == true) {
+        if (controlledVolume != null) {
             DeviceInfo
                 .Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE)
                 .setMinVolume(0)
@@ -922,18 +952,24 @@ class MediaSessionPlayer(
             DeviceInfo.UNKNOWN
         }
 
-    override fun getDeviceVolume(): Int = castVolumePercent(remotePlaybackState?.value?.volume ?: 0f)
+    override fun getDeviceVolume(): Int = castVolumePercent(controlledVolume ?: 0f)
 
-    override fun isDeviceMuted(): Boolean = remotePlaybackState?.value?.isConnected == true && getDeviceVolume() == 0
+    override fun isDeviceMuted(): Boolean = controlledVolume != null && getDeviceVolume() == 0
 
     override fun setDeviceVolume(
         volume: Int,
         flags: Int,
     ) {
-        if (remotePlaybackState?.value?.isConnected != true) return
         val normalized = volume.coerceIn(0, 100) / 100f
-        remoteVolumeTracker.observe(normalized)
-        onRemoteVolumeChange(normalized)
+        if (remotePlaybackState?.value?.isConnected == true) {
+            remoteVolumeTracker.observe(normalized)
+            onRemoteVolumeChange(normalized)
+        } else if (isDeviceConnectFollowing()) {
+            remoteVolumeTracker.observe(normalized)
+            requestedFollowedVolume = normalized to SystemClock.elapsedRealtime()
+            val _ = deviceConnectInterceptor(DcPlaybackCommand(DcPlaybackAction.VOLUME, volume = normalized), null)
+            listeners.forEach { it.onDeviceVolumeChanged(getDeviceVolume(), isDeviceMuted) }
+        }
     }
 
     override fun setDeviceMuted(
@@ -1123,7 +1159,7 @@ class MediaSessionPlayer(
                     Player.COMMAND_GET_TIMELINE,
                     Player.COMMAND_GET_DEVICE_VOLUME,
                 )
-        if (remotePlaybackState?.value?.isConnected == true) {
+        if (controlledVolume != null) {
             builder.addAll(
                 Player.COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,
                 Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,

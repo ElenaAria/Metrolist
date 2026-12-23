@@ -54,6 +54,8 @@ Likes and unlikes made on one device reach the other connected devices of the sa
 
 A controller moves each received position on by the one-way delay, half of the fastest of the last six ping round trips. The target corrects its published clock when the audible position is more than 100 ms away from it.
 
+The volume sliders and, on an Android controller, the hardware volume keys change the target's in-app volume. Android publishes the target as a remote playback device, as it does for Cast, and uses the Cast volume step. The target's system volume stays as it is, so it limits how loud a controller can make it.
+
 Peers need playback version 5. Version 4 and earlier cannot join playback sessions. Version 5 adds REMOVE successor selection and RESTORE_QUEUE playback intent. Authenticated optional capabilities `supportsPlaybackClock` and `supportsPlaybackPitch` default false. Never infer them from unauthenticated state. Queue snapshots also preserve explicit Radio intent, so ordinary queues expanded by Auto Load More retain their repeat behavior.
 
 Send `PITCH` only to a capable target. Snapshots and scalar updates may carry pitch from 0.5 to 2; absence preserves the receiver's pitch. Speed changes preserve pitch. iOS Varispeed edits send `SPEED` followed by `PITCH` when the target supports pitch. Targets without pitch support receive speed alone. Pitch does not affect the clock. Older peers ignore optional JSON fields without a version bump.
