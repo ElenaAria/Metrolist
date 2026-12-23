@@ -16,6 +16,7 @@
 
 package com.metrolist.shared.deviceconnect
 
+import com.metrolist.shared.model.SongItem
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -30,6 +31,7 @@ object DcMessageTypes {
     const val AUTH_RESULT = "auth_result"
     const val DEVICE_INFO = "device_info"
     const val PLAYBACK = "playback"
+    const val LIKE = "like"
     const val PING = "ping"
     const val PONG = "pong"
     const val BYE = "bye"
@@ -44,6 +46,7 @@ object DcMessageTypes {
             AUTH_RESULT,
             DEVICE_INFO,
             PLAYBACK,
+            LIKE,
             PING,
             PONG,
             BYE,
@@ -125,6 +128,7 @@ data class DeviceInfoPayload(
     val playbackVersion: Int = 0,
     val supportsPlaybackClock: Boolean = false,
     val supportsPlaybackPitch: Boolean = false,
+    val supportsLikes: Boolean = false,
     val deviceType: String = DeviceConnectDeviceType.UNKNOWN.wireName,
 )
 
@@ -135,6 +139,13 @@ internal data class PlaybackChunkPayload(
     val count: Int,
     val totalBytes: Int,
     val data: String,
+)
+
+/** A like or unlike the user made on the sending device; sent only to peers with [DeviceInfoPayload.supportsLikes]. */
+@Serializable
+internal data class LikePayload(
+    val song: SongItem,
+    val liked: Boolean,
 )
 
 @Serializable
@@ -172,6 +183,7 @@ fun decodePayload(
         DcMessageTypes.AUTH_RESULT -> DcJson.decodeFromString<AuthResultPayload>(json)
         DcMessageTypes.DEVICE_INFO -> DcJson.decodeFromString<DeviceInfoPayload>(json)
         DcMessageTypes.PLAYBACK -> DcJson.decodeFromString<PlaybackChunkPayload>(json)
+        DcMessageTypes.LIKE -> DcJson.decodeFromString<LikePayload>(json)
         DcMessageTypes.PING -> DcJson.decodeFromString<PingPayload>(json)
         DcMessageTypes.PONG -> DcJson.decodeFromString<PongPayload>(json)
         DcMessageTypes.BYE -> DcJson.decodeFromString<ByePayload>(json)

@@ -14,6 +14,7 @@ package com.metrolist.shared.deviceconnect
 import androidx.compose.runtime.snapshotFlow
 import com.metrolist.shared.BuildConfig
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.state.SongLikeChange
 import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
@@ -87,6 +88,7 @@ class DeviceConnectManager
         private val localAddressProvider: () -> Set<String> = { getLocalIpV4Addresses().toSet() },
         private val pairingTimeSource: TimeSource = TimeSource.Monotonic,
         dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        private val likes: DeviceConnectLikes? = null,
     ) {
         constructor(
             serverPort: Int = 0,
@@ -96,6 +98,7 @@ class DeviceConnectManager
             AccountIdentity::snapshot,
             { buildLocalDeviceInfo(localDeviceType) },
             requestedServerPort = serverPort,
+            likes = DeviceConnectLikes.Library,
         )
 
         enum class PeerState {
@@ -244,6 +247,19 @@ class DeviceConnectManager
                             if (error is CancellationException) throw error
                             logError("Could not save device usage: ${error.message}", error)
                         }
+                    }
+                }
+            }
+        }
+
+        init {
+            if (likes != null) {
+                scope.launch {
+                    likes.changes.collect { change ->
+                        stateMutex
+                            .withLock { connections.values.filter { it.supportsLikes } }
+                            .distinctBy { it.device.id }
+                            .forEach { it.sendLike(change) }
                     }
                 }
             }
@@ -1450,6 +1466,13 @@ class DeviceConnectManager
             @Volatile private var intentionalClosure = false
 
             @Volatile private var playbackVersion = 0
+
+            @Volatile private var peerSupportsLikes = false
+            val supportsLikes: Boolean get() = peerSupportsLikes && !closing && device.state == PeerState.CONNECTED
+
+            // The last ping and when it left, to measure how long a message is on its way.
+            @Volatile private var sentPing: Pair<Long, TimeMark>? = null
+            private val roundTripsMs = ArrayDeque<Long>()
             private val playbackAssembler = DeviceConnectPlaybackAssembler()
             private val playbackReceiveMutex = Mutex()
             private var playbackTimeoutJob: Job? = null
@@ -1652,7 +1675,13 @@ class DeviceConnectManager
                         onPing(payload)
                     }
 
-                    is PongPayload -> {}
+                    is PongPayload -> {
+                        onPong(payload)
+                    }
+
+                    is LikePayload -> {
+                        likes?.apply(SongLikeChange(payload.song, payload.liked))
+                    }
 
                     is ByePayload -> {
                         logInfo("$logTag peer said bye.")
@@ -2370,6 +2399,8 @@ class DeviceConnectManager
                 ) {
                     return
                 }
+                peerSupportsLikes = likes != null && payload.supportsLikes
+                likes?.onPeerConnected()
                 stateMutex.withLock {
                     playbackVersion = payload.playbackVersion
                     if (supportsPlayback()) {
@@ -2445,6 +2476,26 @@ class DeviceConnectManager
                 sendPostAuthEncrypted(DcMessageTypes.PONG, PongPayload(payload.t))
             }
 
+            private fun onPong(payload: PongPayload) {
+                val (sentId, sentAt) = sentPing ?: return
+                if (payload.t != sentId) return
+                sentPing = null
+                roundTripsMs.addLast(sentAt.elapsedNow().inWholeMilliseconds)
+                while (roundTripsMs.size > LATENCY_SAMPLES) roundTripsMs.removeFirst()
+                // The fastest recent round trip has waited least in queues, so half of it is the way of one message.
+                remote.onPeerLatency(device.id, (roundTripsMs.min() / 2).coerceIn(0L, MAX_LATENCY_MS))
+            }
+
+            suspend fun sendLike(change: SongLikeChange) {
+                try {
+                    val _ = sendPostAuthEncrypted(DcMessageTypes.LIKE, LikePayload(change.song, change.liked))
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    logWarn("$logTag could not send a like: ${error.message}")
+                }
+            }
+
             fun ping(now: Long) {
                 if (device.state == PeerState.CONNECTED) {
                     if (isHeartbeatExpired(lastReceivedAt, now, HEARTBEAT_TIMEOUT)) {
@@ -2452,6 +2503,7 @@ class DeviceConnectManager
                         close()
                     } else {
                         scope.launch {
+                            sentPing = now to TimeSource.Monotonic.markNow()
                             runCatching { sendPostAuthEncrypted(DcMessageTypes.PING, PingPayload(now)) }
                                 .onFailure { close() }
                         }
@@ -2468,6 +2520,7 @@ class DeviceConnectManager
                         playbackVersion = advertisedPlaybackVersion,
                         supportsPlaybackClock = supportsPlaybackClock,
                         supportsPlaybackPitch = supportsPlaybackPitch,
+                        supportsLikes = likes != null,
                     ),
                 )
             }
@@ -2962,6 +3015,8 @@ class DeviceConnectManager
             internal val FIXED_SERVER_PORTS = 1024..65535
             const val SERVICE_TYPE = "_metrolist-connect._tcp."
             private const val PING_INTERVAL = 5_000L
+            private const val LATENCY_SAMPLES = 6
+            private const val MAX_LATENCY_MS = 1_000L
             private const val AUTO_CONNECT_YIELD = 2_000L
             private const val HEARTBEAT_TIMEOUT = 20_000L
             private const val HANDSHAKE_TIMEOUT = 10_000L

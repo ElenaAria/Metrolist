@@ -50,6 +50,10 @@ Pending transfers remain provisional until the target confirms them, including d
 
 ## Compatibility and queues
 
+Likes and unlikes made on one device reach the other connected devices of the same account at once, in both directions and without a playback session. The `like` message goes only to peers whose device info sets `supportsLikes`, because older peers close the link on an unknown message type. The receiver updates its liked songs and repeats the vote, so a refresh from YouTube cannot undo it. Refreshes and received likes are not sent on. Connecting also refreshes the liked songs if the last refresh is older than five minutes.
+
+A controller moves each received position on by the one-way delay, half of the fastest of the last six ping round trips. The target corrects its published clock when the audible position is more than 100 ms away from it.
+
 Peers need playback version 5. Version 4 and earlier cannot join playback sessions. Version 5 adds REMOVE successor selection and RESTORE_QUEUE playback intent. Authenticated optional capabilities `supportsPlaybackClock` and `supportsPlaybackPitch` default false. Never infer them from unauthenticated state. Queue snapshots also preserve explicit Radio intent, so ordinary queues expanded by Auto Load More retain their repeat behavior.
 
 Send `PITCH` only to a capable target. Snapshots and scalar updates may carry pitch from 0.5 to 2; absence preserves the receiver's pitch. Speed changes preserve pitch. iOS Varispeed edits send `SPEED` followed by `PITCH` when the target supports pitch. Targets without pitch support receive speed alone. Pitch does not affect the clock. Older peers ignore optional JSON fields without a version bump.

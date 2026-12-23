@@ -52,6 +52,7 @@ import com.metrolist.shared.crash.IosCrashRecovery
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.deviceconnect.AccountIdentity
 import com.metrolist.shared.deviceconnect.DeviceConnectDeviceType
+import com.metrolist.shared.deviceconnect.DeviceConnectLikes
 import com.metrolist.shared.deviceconnect.DeviceConnectManager
 import com.metrolist.shared.deviceconnect.buildLocalDeviceInfo
 import com.metrolist.shared.discord.IosDiscordPresenceEffect
@@ -295,6 +296,7 @@ private fun MetrolistIOSContent() {
                 identityProvider = AccountIdentity::snapshot,
                 localInfoProvider = { buildLocalDeviceInfo(DeviceConnectDeviceType.IOS) },
                 dispatcher = Dispatchers.Main,
+                likes = DeviceConnectLikes.Library,
             ).also { manager ->
                 manager.remote.transferBlocked = { listenTogetherManager.hasActiveOrPendingRoom || playbackController.castOwnsPlayback }
                 playbackController.bindDeviceConnect(manager.remote)

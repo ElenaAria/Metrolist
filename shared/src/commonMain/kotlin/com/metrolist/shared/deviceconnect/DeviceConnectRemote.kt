@@ -63,6 +63,7 @@ class DeviceConnectRemote(
     @Volatile private var peers = emptySet<String>()
     private val clockPeers = mutableSetOf<String>()
     private val pitchPeers = mutableSetOf<String>()
+    private val peerLatencyMs = mutableMapOf<String, Long>()
     private val wireQueueCache = DcWireQueueCache()
     private var lastClockBroadcastMs = 0L
     private val controllers = mutableSetOf<String>()
@@ -354,6 +355,16 @@ class DeviceConnectRemote(
         }
     }
 
+    /** How long a message from [peerId] is on its way, so a received position can be moved on by that time. */
+    internal fun onPeerLatency(
+        peerId: String,
+        latencyMs: Long,
+    ) {
+        enqueue { if (peerId in peers) peerLatencyMs[peerId] = latencyMs }
+    }
+
+    private fun receivedAnchorMs(peerId: String): Long = monotonicClockMs() - (peerLatencyMs[peerId] ?: 0L)
+
     fun onPeerDisconnected(
         peerId: String,
         intentional: Boolean,
@@ -362,6 +373,7 @@ class DeviceConnectRemote(
             peers -= peerId
             clockPeers -= peerId
             pitchPeers -= peerId
+            peerLatencyMs -= peerId
             if (isFollowing && peerId == state.value.targetId) {
                 endSession(pause = true, error = DcSyncError.UNAVAILABLE.takeUnless { intentional })
             } else if (controllers.remove(peerId)) {
@@ -385,6 +397,7 @@ class DeviceConnectRemote(
                     peers = emptySet()
                     clockPeers.clear()
                     pitchPeers.clear()
+                    peerLatencyMs.clear()
                     ignoredIdleStatePeers.clear()
                     completedPullSessions.clear()
                 }
@@ -625,7 +638,7 @@ class DeviceConnectRemote(
                 snapshot.copy(playback = snapshot.playback.copy(ready = true))
             }
         canonical = accepted
-        controllerAnchorMs = monotonicClockMs()
+        controllerAnchorMs = receivedAnchorMs(peerId)
         _state.value =
             _state.value.copy(sessionId = snapshot.sessionId, playbackAvailable = port != null, error = accepted.playback.playbackError)
         if (pullAfterConfirmation) {
@@ -684,7 +697,7 @@ class DeviceConnectRemote(
             port?.onRemoteSelection()
         }
         canonical = updated
-        controllerAnchorMs = monotonicClockMs()
+        controllerAnchorMs = receivedAnchorMs(peerId)
         updatePlaybackError(current.playback.playbackError, playback.playbackError)
         applyCanonical(updated)
     }
@@ -1490,4 +1503,4 @@ class DeviceConnectRemote(
 private const val DEVICE_CONNECT_TRANSFER_TIMEOUT_MS = 10_000L
 private const val CLOCK_CORRECTION_INTERVAL_MS = 10_000L
 private const val APPLY_RETRY_DELAY_MS = 3_000L
-private const val TARGET_REANCHOR_TOLERANCE_MS = 300L
+private const val TARGET_REANCHOR_TOLERANCE_MS = 100L

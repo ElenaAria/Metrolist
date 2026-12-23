@@ -9,6 +9,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.playback.MusicQueue
 import com.metrolist.shared.playback.MusicQueueSnapshot
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.state.SongLikeChange
 import com.russhwolf.settings.MapSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -18,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -428,6 +430,33 @@ class DeviceConnectManagerIntegrationTest {
                     assertTrue(controller.isConnectedTo(LEFT_ID))
                 } finally {
                     release(target, controller)
+                }
+            }
+        }
+
+    @Test
+    fun likesReachCapablePeersInBothDirectionsAndNeverOlderOnes() =
+        runBlocking {
+            val song = SongItem("song", "Song", null, emptyList(), null, duration = 300)
+            for (capable in listOf(true, false)) {
+                val leftLikes = MemoryLikes()
+                val rightLikes = MemoryLikes().takeIf { capable }
+                val left = manager(Settings(MapSettings()), ::anonymousIdentity, LEFT_INFO, likes = leftLikes)
+                val right = manager(Settings(MapSettings()), ::anonymousIdentity, RIGHT_INFO, likes = rightLikes)
+                try {
+                    val link = pairAndAwaitPlaybackLink(left, right)
+                    leftLikes.make(SongLikeChange(song, true))
+                    if (rightLikes != null) {
+                        assertEquals(SongLikeChange(song, true), rightLikes.awaitReceived())
+                        rightLikes.make(SongLikeChange(song, false))
+                        assertEquals(SongLikeChange(song, false), leftLikes.awaitReceived())
+                    } else {
+                        link.awaitProcessed { left.sendPlayback(RIGHT_ID, DcSyncMessage(DcSyncMessageType.UPDATE)) }
+                        assertTrue(link.sentFrames.none { it.type == DcMessageTypes.LIKE })
+                    }
+                    assertTrue(left.isConnectedTo(RIGHT_ID))
+                } finally {
+                    release(left, right)
                 }
             }
         }
@@ -1822,6 +1851,7 @@ private fun manager(
     supportsPlaybackClock: Boolean = true,
     supportsPlaybackPitch: Boolean = true,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    likes: DeviceConnectLikes? = null,
 ): DeviceConnectManager =
     DeviceConnectManager(
         settings = settings,
@@ -1831,7 +1861,27 @@ private fun manager(
         supportsPlaybackClock = supportsPlaybackClock,
         supportsPlaybackPitch = supportsPlaybackPitch,
         dispatcher = dispatcher,
+        likes = likes,
     )
+
+private class MemoryLikes : DeviceConnectLikes {
+    private val made = MutableSharedFlow<SongLikeChange>()
+    val received = Channel<SongLikeChange>(Channel.UNLIMITED)
+    override val changes: Flow<SongLikeChange> = made
+
+    suspend fun make(change: SongLikeChange) {
+        made.subscriptionCount.first { it > 0 }
+        made.emit(change)
+    }
+
+    override fun apply(change: SongLikeChange) {
+        received.trySend(change).getOrThrow()
+    }
+
+    suspend fun awaitReceived(): SongLikeChange = withTimeout(TEST_TIMEOUT_MS.milliseconds) { received.receive() }
+
+    override fun onPeerConnected() = Unit
+}
 
 private suspend fun connect(
     left: DeviceConnectManager,

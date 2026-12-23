@@ -124,6 +124,11 @@ object SongLikeState {
     private var pendingWrite = CompletableDeferred(Unit)
     private val snapshotWriter = SongLikeSnapshotWriter(scope, ::persistSnapshot)
     val newLikes = _newLikes.asSharedFlow()
+
+    private val mutableUserLikeChanges = MutableSharedFlow<SongLikeChange>(extraBufferCapacity = 64)
+
+    /** Likes and unlikes made on this device, without those that a refresh or another device brought in. */
+    internal val userLikeChanges = mutableUserLikeChanges.asSharedFlow()
     val likedSongsFlow: StateFlow<List<SongItem>> = _likedSongsFlow.asStateFlow()
 
     val likedSongs: StateFlow<List<SongItem>> = likedSongsFlow
@@ -876,7 +881,27 @@ object SongLikeState {
             saveLikedSongs()
             if (!song.isLocal) syncLike(song.id, liked)
             if (liked) _newLikes.tryEmit(likedSong)
+            reportUserLikes(listOf(likedSong), liked)
             return liked
+        }
+
+    private fun reportUserLikes(
+        songs: List<SongItem>,
+        liked: Boolean,
+    ) = songs.filterNot(SongItem::isLocal).forEach { mutableUserLikeChanges.tryEmit(SongLikeChange(it, liked)) }
+
+    /** Applies a like made on a paired device of the same account; the vote is repeated so a refresh cannot undo it. */
+    internal fun applyPeerLike(change: SongLikeChange) =
+        remoteSyncGate.withLock {
+            val (song, liked) = change
+            if (song.id.isBlank() || song.isLocal) return@withLock
+            activateOrderAccount()
+            if (isLiked(song.id) == liked) return@withLock
+            val others = _likedSongsFlow.value.filterNot { it.id == song.id }
+            if (liked) removeDislike(song.id, sync = false)
+            updateLikedSongs(if (liked) listOf(song) + others else others)
+            saveLikedSongs()
+            syncLike(song.id, liked)
         }
 
     fun addLike(song: SongItem): Boolean = addLikes(listOf(song)) > 0
@@ -893,6 +918,7 @@ object SongLikeState {
             saveLikedSongs()
             queueVotes(added.filterNot(SongItem::isLocal).associate { it.id to SongVote.LIKE })
             scope.launch { added.forEach { _newLikes.emit(it) } }
+            reportUserLikes(added, liked = true)
             added.size
         }
 
@@ -948,6 +974,7 @@ object SongLikeState {
             updateLikedSongs(_likedSongsFlow.value.filterNot { it.id in ids })
             saveLikedSongs()
             queueVotes(removed.filterNot(SongItem::isLocal).associate { it.id to SongVote.INDIFFERENT })
+            reportUserLikes(removed, liked = false)
             removed.size
         }
 
@@ -1173,6 +1200,11 @@ internal suspend fun loadLikedSongPages(
     check(last?.hasMore != true) { "Liked songs are incomplete" }
     return songs.values.toList().takeIf { hasSections }
 }
+
+internal data class SongLikeChange(
+    val song: SongItem,
+    val liked: Boolean,
+)
 
 data class LikedSongsDisplay(
     val songs: List<SongItem>,
