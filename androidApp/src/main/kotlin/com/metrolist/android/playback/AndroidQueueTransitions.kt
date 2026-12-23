@@ -827,7 +827,16 @@ internal class AndroidQueueTransitions(
                 return true
             }
 
-            override suspend fun map(track: SmartDjTrack): SmartDjSongMap? = mapSmartDjSong(track.song)
+            // One song that cannot be analyzed must not end the session.
+            override suspend fun map(track: SmartDjTrack): SmartDjSongMap? =
+                try {
+                    mapSmartDjSong(track.song)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Timber.tag(TAG).w(error, "Smart DJ could not analyze %s", track.song.id)
+                    null
+                }
         }
 
     private val smartDjConductor = SmartDjConductor(smartDjBooth)
