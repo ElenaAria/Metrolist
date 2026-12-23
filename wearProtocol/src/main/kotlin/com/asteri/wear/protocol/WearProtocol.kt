@@ -167,7 +167,9 @@ object WearCodec {
 
     val json =
         Json {
+            // The phone and the watch are updated separately, so either may be newer than the other.
             ignoreUnknownKeys = true
+            coerceInputValues = true
             encodeDefaults = false
         }
 

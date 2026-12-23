@@ -3,6 +3,8 @@
     <string name="connecting">Telefona bağlanılıyor…</string>
     <string name="no_phone">Telefon bulunamadı</string>
     <string name="phone_hint">Asteri yüklü telefonunu yakında tut</string>
+    <string name="no_answer">Asteri yanıt vermiyor</string>
+    <string name="no_answer_hint">Telefon ve saat uygulamasını aynı kaynaktan yükle</string>
     <string name="nothing_playing">Çalan bir şey yok</string>
     <string name="play">Oynat</string>
     <string name="pause">Duraklat</string>

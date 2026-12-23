@@ -4,6 +4,8 @@
     <string name="connecting">Connecting to phone…</string>
     <string name="no_phone">Phone not found</string>
     <string name="phone_hint">Keep your phone nearby with Asteri installed</string>
+    <string name="no_answer">Asteri doesn\'t answer</string>
+    <string name="no_answer_hint">Install the phone and watch apps from the same source</string>
     <string name="nothing_playing">Nothing playing</string>
     <string name="play">Play</string>
     <string name="pause">Pause</string>

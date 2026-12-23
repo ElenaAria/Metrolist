@@ -59,6 +59,12 @@ internal fun Thumbnail(
 /** Shown in place of a screen's content while the phone cannot be reached. */
 @Composable
 internal fun LinkMessage(status: LinkStatus) {
+    val title =
+        when (status) {
+            LinkStatus.NO_PHONE -> R.string.no_phone
+            LinkStatus.NO_ANSWER -> R.string.no_answer
+            else -> R.string.connecting
+        }
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
@@ -70,13 +76,13 @@ internal fun LinkMessage(status: LinkStatus) {
             modifier = Modifier.size(28.dp),
         )
         Text(
-            text = stringResource(if (status == LinkStatus.NO_PHONE) R.string.no_phone else R.string.connecting),
+            text = stringResource(title),
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 8.dp),
         )
         Text(
-            text = stringResource(R.string.phone_hint),
+            text = stringResource(if (status == LinkStatus.NO_ANSWER) R.string.no_answer_hint else R.string.phone_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

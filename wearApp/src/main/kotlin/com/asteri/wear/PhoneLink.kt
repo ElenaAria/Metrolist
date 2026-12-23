@@ -38,7 +38,14 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
-enum class LinkStatus { SEARCHING, NO_PHONE, CONNECTED }
+enum class LinkStatus {
+    SEARCHING,
+    NO_PHONE,
+
+    /** A phone is connected, but no Asteri with the same signature answers on it. */
+    NO_ANSWER,
+    CONNECTED,
+}
 
 /** A state the phone reported, with the watch's clock reading when it arrived so the position can advance locally. */
 data class TimedNowPlaying(
@@ -66,6 +73,7 @@ class PhoneLink private constructor(
                 .build(),
         )
     private val capabilities = Wearable.getCapabilityClient(context)
+    private val nodes = Wearable.getNodeClient(context)
 
     private val _status = MutableStateFlow(LinkStatus.SEARCHING)
     val status: StateFlow<LinkStatus> = _status.asStateFlow()
@@ -105,6 +113,7 @@ class PhoneLink private constructor(
     suspend fun run(scope: CoroutineScope) {
         this.scope = scope
         messages.addListener(this).await()
+        var unanswered = 0
         try {
             while (true) {
                 val node = phoneNode ?: findPhone()
@@ -122,8 +131,16 @@ class PhoneLink private constructor(
                 if (_status.value != LinkStatus.CONNECTED) {
                     // Wait for the phone to answer, then fall back to the heartbeat interval.
                     delay(HELLO_RETRY_MS)
-                    if (_status.value != LinkStatus.CONNECTED) continue
+                    if (_status.value != LinkStatus.CONNECTED) {
+                        unanswered++
+                        if (unanswered >= MAX_UNANSWERED) {
+                            _status.value = LinkStatus.NO_ANSWER
+                            phoneNode = null
+                        }
+                        continue
+                    }
                 }
+                unanswered = 0
                 delay(WearPaths.HEARTBEAT_INTERVAL_MS)
             }
         } finally {
@@ -142,8 +159,15 @@ class PhoneLink private constructor(
 
     private suspend fun findPhone(): String? =
         try {
-            val nodes = capabilities.getCapability(WearPaths.PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE).await().nodes
-            (nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull())?.id?.also { phoneNode = it }
+            // The capability can be missing for a while after the phone app was updated. Any connected phone is asked
+            // then; the message only reaches an Asteri with the same signature.
+            val found =
+                capabilities
+                    .getCapability(WearPaths.PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
+                    .await()
+                    .nodes
+                    .ifEmpty { nodes.connectedNodes.await() }
+            (found.firstOrNull { it.isNearby } ?: found.firstOrNull())?.id?.also { phoneNode = it }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -421,6 +445,7 @@ class PhoneLink private constructor(
 
         private const val SEARCH_RETRY_MS = 5_000L
         private const val HELLO_RETRY_MS = 4_000L
+        private const val MAX_UNANSWERED = 3
         private const val BROWSE_TIMEOUT_MS = 20_000L
         private const val ACK_WAIT_MS = 2_000L
         private const val VOLUME_BATCH_MS = 120L
