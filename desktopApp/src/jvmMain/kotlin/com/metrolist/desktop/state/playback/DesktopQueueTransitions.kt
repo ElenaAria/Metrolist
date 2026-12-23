@@ -63,6 +63,7 @@ internal class DesktopQueueTransitions(
 
     fun cancel() {
         crossfadeJob?.cancel()
+        if (isCrossfading) player.smartDjDeck?.cue = null
         attemptedPreload = null
         targetKey = null
         targetSongId = null
@@ -177,10 +178,20 @@ internal class DesktopQueueTransitions(
                 target != null && target.key == targetKey && target.song.id == targetSongId
             }
 
+    /** A mix of its own that takes the place of the ordinary crossfade; it runs from the preparation of the next song on. */
+    fun interface Mixer {
+        suspend fun mix(
+            song: SongItem,
+            resource: PlaybackResource,
+            token: MusicPlayer.PlaybackPreloadToken,
+        )
+    }
+
     fun nearEnd(
         next: SongItem,
         gapless: Boolean,
         fadeDurationMs: Long = (Settings.shared.crossfadeDuration * 1_000f).toLong(),
+        mixer: Mixer? = null,
     ) {
         queueChanged()
         if (!allowed()) return
@@ -193,7 +204,7 @@ internal class DesktopQueueTransitions(
         targetKey = target.key
         targetSongId = target.song.id
         val videoId = player.currentPlaybackResource.value?.videoId ?: player.currentSong.value?.id
-        val crossfades = !gapless && Settings.shared.crossfadeEnabled && fadeDurationMs > 0L
+        val crossfades = mixer != null || (!gapless && Settings.shared.crossfadeEnabled && fadeDurationMs > 0L)
         preloadInstanceId = instanceId
         preloadJob =
             scope.launch {
@@ -220,12 +231,93 @@ internal class DesktopQueueTransitions(
                 preloadSong = next
                 preloadResource = resource
                 preloadToken = token
-                if (crossfades) {
+                if (mixer != null) {
+                    crossfadeJob = launch { mixer.mix(next, resource, token) }
+                } else if (crossfades) {
                     crossfadeJob = launch { crossfade(next, resource, token, fadeDurationMs) }
                 } else {
                     player.allowContinuousTransition(token)
                 }
             }
+    }
+
+    /** True while the song in [token] is the one to mix in and both players work. */
+    fun canMix(token: MusicPlayer.PlaybackPreloadToken): Boolean =
+        allowed() && hasCurrentTarget() && preloadToken == token && player.isPreloadedNextActive(token) && !player.nextPlayerFailed
+
+    /** Whether the outgoing song reached its end during the mix. */
+    val outgoingEnded: Boolean get() = pendingEof
+
+    /** Whether the user skipped, so the running mix has to finish at once. */
+    val skipRequested: Boolean get() = crossfadeSkip.value != null
+
+    /** Marks the mix of a [Mixer] as running: from now on a pause holds both players. */
+    fun beginMix() {
+        originalSong = player.currentSong.value
+        originalInstanceId = player.currentPlaybackInstanceId
+        crossfadeSkip.value = null
+        crossfadeProgress = 0f
+        isCrossfading = true
+        player.isCrossfading = true
+        video.stopVideo()
+    }
+
+    /** Makes the mixed-in song the current one; the outgoing player stays until its deck has faded it out. */
+    fun promoteMix(
+        next: SongItem,
+        resource: PlaybackResource,
+        token: MusicPlayer.PlaybackPreloadToken,
+        remainingFadeMs: Long,
+    ): Boolean {
+        val outgoingId = originalSong?.id
+        if (
+            !canMix(token) ||
+            !player.swapToNext(
+                token,
+                resource,
+                // A natural end clears the playback intent before the end-of-file handler runs.
+                startPlaying = pendingEof || player.wantsPlayback || player.currentPlaybackReachedEnd,
+                fadeOutDurationMs = remainingFadeMs.coerceAtLeast(1L),
+                fadeOutOnDeck = true,
+                beforeResume = {
+                    queue.getNext()
+                    player.setCurrentSong(next)
+                },
+            )
+        ) {
+            abortMix()
+            return false
+        }
+        clearPreload()
+        onSongChanged(next, resource, outgoingId)
+        player.setNextVolume(0f)
+        finishMix()
+        pendingEof = false
+        return true
+    }
+
+    /** Gives up on a mix that cannot start or go on; the outgoing song plays on and may be mixed again. */
+    fun abortMix() {
+        attemptedPreload = null
+        player.smartDjDeck?.cue = null
+        abortCrossfade()
+    }
+
+    private fun finishMix() {
+        crossfadeSkip.value = null
+        isCrossfading = false
+        player.isCrossfading = false
+        originalSong = null
+        originalInstanceId = 0L
+        crossfadeJob = null
+    }
+
+    private fun clearPreload() {
+        preloadToken = null
+        preloadSong = null
+        preloadResource = null
+        targetKey = null
+        targetSongId = null
     }
 
     private suspend fun crossfade(

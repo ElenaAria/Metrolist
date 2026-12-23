@@ -9,6 +9,7 @@ import com.metrolist.shared.equalizer.MIN_AUDIO_PREAMP_DB
 import com.metrolist.shared.equalizer.ParametricEqualizer
 import com.metrolist.shared.playback.normalizationBoostPcm16
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.youtube.playback.PlaybackEventKind
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import java.util.ArrayDeque
@@ -22,6 +23,10 @@ import kotlin.math.exp
 private data class RenderedAudioChunk(
     val data: ByteArray,
     val playbackSpeed: Float,
+    // Song time of the first sample when a Smart DJ deck rendered the chunk, which may skip or repeat a few milliseconds.
+    val mediaMs: Double? = null,
+    // How far a deck moved its song just before this chunk, when a tempo filter hides where its samples come from.
+    val jumpMs: Double = 0.0,
 )
 
 private val audioLineControlExecutor =
@@ -42,7 +47,8 @@ class AudioRenderer internal constructor(
 ) {
     constructor(sampleRate: Int, channelCount: Int, preferredDevice: Any? = null) :
         this(sampleRate, channelCount, null, { EqualizerProfiles.configuration }, {
-            Settings.shared.skipSilence to
+            // Smart DJ knows where the silence is, and its beat positions count every sample.
+            (Settings.shared.skipSilence && !SmartDj.isActive) to
                 Settings.shared.skipSilenceInstant
         }, preferredDevice)
 
@@ -146,6 +152,20 @@ class AudioRenderer internal constructor(
     private val positionClock = AudioPositionClock(audioFormat.sampleRate)
     private val silenceSkipper = PcmSilenceSkipper(sampleRate, channelCount)
 
+    // Song time where the deck's last chunk ended, while a tempo filter follows it.
+    private var deckOutputEndMs = Double.NaN
+    private var pendingJumpMs = 0.0
+
+    /** Mixes this output in a Smart DJ session; it renders under [safeLock]. */
+    internal val smartDjDeck =
+        SmartDjDeck(
+            sampleRate = sampleRate,
+            channels = channelCount,
+            isActive = { SmartDj.isActive },
+            userFilter = { SmartDj.userFilter },
+            userEcho = { SmartDj.userEcho },
+        )
+
     fun isLongSilence(): Boolean =
         synchronized(safeLock) {
             val (enabled, instant) = silenceSettings()
@@ -173,6 +193,7 @@ class AudioRenderer internal constructor(
         if (!closed && isCurrent() && !line.isOpen) {
             reopenOutputLine(forceReopen = false)
         }
+        if (!writeDeckLead(isCurrent)) return
         val (output, generation) =
             synchronized(safeLock) {
                 if (closed) return
@@ -182,7 +203,11 @@ class AudioRenderer internal constructor(
                 val boostDb = current.preampDb.coerceIn(MIN_AUDIO_PREAMP_DB, MAX_AUDIO_BOOST_DB)
                 val equalized = equalize(data, boostDb)
                 val (enabled, instant) = silenceSettings()
-                val input = silenceSkipper.process(equalized, enabled, instant, positionClock::skipSilence)
+                val input =
+                    silenceSkipper.process(equalized, enabled, instant) { outputFrames, frames ->
+                        positionClock.skipSilence(outputFrames, frames)
+                        smartDjDeck.skip(frames)
+                    }
                 val chunks =
                     buildList {
                         if (
@@ -207,25 +232,92 @@ class AudioRenderer internal constructor(
                             tempoProcessor?.setSpeed(playbackSpeed)
                             processorSpeed = playbackSpeed
                         }
-                        if (input.isNotEmpty()) {
-                            tempoProcessor?.process(input) { add(RenderedAudioChunk(it, processorSpeed)) }
-                                ?: add(RenderedAudioChunk(input, 1f))
-                        }
+                        if (input.isNotEmpty()) renderDeckLocked(input, ::add)
                     }
                 chunks to outputGeneration
             }
         if (output.isNotEmpty()) recordOutputUnderrun(generation)
         for (chunk in output) {
-            if (!writeOutput(chunk.data, generation, chunk.playbackSpeed, isCurrent)) return
+            if (!writeOutput(chunk, generation, isCurrent)) return
         }
     }
 
+    /** Plays the silence a Smart DJ deck wants in front of its song; false when the stream is no longer current. */
+    private fun writeDeckLead(isCurrent: () -> Boolean): Boolean {
+        while (true) {
+            val (chunks, generation) =
+                synchronized(safeLock) {
+                    if (closed || !isCurrent()) return false
+                    buildList {
+                        smartDjDeck.lead { audio, mediaMs, tempo -> add(RenderedAudioChunk(audio, tempo.toFloat(), mediaMs)) }
+                    } to outputGeneration
+                }
+            if (chunks.isEmpty()) return true
+            for (chunk in chunks) if (!writeOutput(chunk, generation, isCurrent)) return false
+        }
+    }
+
+    private fun startDeckLocked(mediaMs: Long) {
+        smartDjDeck.start(mediaMs.coerceAtLeast(0L).toDouble())
+        deckOutputEndMs = mediaMs.coerceAtLeast(0L).toDouble()
+        pendingJumpMs = 0.0
+    }
+
+    /** Sends [input] through the Smart DJ deck and the tempo filter. */
+    private fun renderDeckLocked(
+        input: ByteArray,
+        add: (RenderedAudioChunk) -> Unit,
+    ) {
+        val filter = tempoProcessor
+        if (!smartDjDeck.engaged) {
+            smartDjDeck.pass(input)
+            deckOutputEndMs = Double.NaN
+            filter?.process(input) { add(RenderedAudioChunk(it, processorSpeed)) } ?: add(RenderedAudioChunk(input, 1f))
+            return
+        }
+        smartDjDeck.process(input) { audio, mediaMs, tempo -> addDeckOutputLocked(audio, mediaMs, tempo, add) }
+    }
+
+    private fun addDeckOutputLocked(
+        audio: ByteArray,
+        mediaMs: Double,
+        tempo: Double,
+        add: (RenderedAudioChunk) -> Unit,
+    ) {
+        val filter = tempoProcessor
+        if (filter == null) {
+            add(RenderedAudioChunk(audio, tempo.toFloat(), mediaMs))
+            return
+        }
+        // Without a jump this chunk goes on where the last one ended.
+        val jump = if (deckOutputEndMs.isNaN()) 0.0 else mediaMs - deckOutputEndMs
+        if (abs(jump) >= DECK_JUMP_MS) pendingJumpMs += jump
+        deckOutputEndMs = mediaMs + audio.size / audioFormat.frameSize * 1_000.0 * tempo / sampleRate
+        filter.process(audio) {
+            add(RenderedAudioChunk(it, (processorSpeed * tempo).toFloat(), jumpMs = pendingJumpMs))
+            pendingJumpMs = 0.0
+        }
+    }
+
+    /** Tells the position clock what the next written frame is, at the start of a chunk or when its speed changes. */
+    private fun markOutputLocked(
+        chunk: RenderedAudioChunk,
+        offset: Int,
+    ) {
+        if (chunk.mediaMs != null && offset == 0) {
+            positionClock.anchor(writtenFrameCount, chunk.mediaMs, chunk.playbackSpeed)
+        } else if (chunk.playbackSpeed != positionSpeed || (chunk.jumpMs != 0.0 && offset == 0)) {
+            positionClock.changeSpeed(writtenFrameCount, chunk.playbackSpeed, chunk.jumpMs)
+        }
+        positionSpeed = chunk.playbackSpeed
+    }
+
     private fun writeOutput(
-        data: ByteArray,
+        chunk: RenderedAudioChunk,
         generation: Long,
-        outputSpeed: Float,
         isCurrent: () -> Boolean = { true },
     ): Boolean {
+        val data = chunk.data
         var offset = 0
         while (offset < data.size) {
             val activeLine =
@@ -286,10 +378,7 @@ class AudioRenderer internal constructor(
                         if (writableBytes == 0) {
                             OutputWriteResult(inputBytesWritten = 0, waitingSink = activeLine)
                         } else {
-                            if (outputSpeed != positionSpeed) {
-                                positionClock.changeSpeed(writtenFrameCount, outputSpeed)
-                                positionSpeed = outputSpeed
-                            }
+                            markOutputLocked(chunk, offset)
                             // Scale only the span the line accepts now; waits and partial writes must not rescale the chunk.
                             val boost = normalizationGain
                             val scaled = appliedVolume != 1f || volume != 1f || boost > 1f
@@ -355,10 +444,7 @@ class AudioRenderer internal constructor(
                 if (writtenBytes > 0) {
                     synchronized(safeLock) {
                         if (!closed && generation == outputGeneration && line === activeLine) {
-                            if (outputSpeed != positionSpeed) {
-                                positionClock.changeSpeed(writtenFrameCount, outputSpeed)
-                                positionSpeed = outputSpeed
-                            }
+                            markOutputLocked(chunk, offset)
                             rememberWrittenOutput(data, offset, writtenBytes)
                             writtenFrameCount += writtenBytes / audioFormat.frameSize
                             discardPlayedOutputLocked(hwFrame)
@@ -854,6 +940,7 @@ class AudioRenderer internal constructor(
             replayOutputChunkOffset = 0
             positionSpeed = playbackSpeed
             positionClock.reset(mediaMs, lineFrame, playbackSpeed)
+            startDeckLocked(mediaMs)
             silenceSkipper.reset()
             hasWrittenAudio = false
             publishClockSnapshotLocked(mediaMs.coerceAtLeast(0L))
@@ -879,6 +966,15 @@ class AudioRenderer internal constructor(
             val pos = runCatching { positionClock.position(frame) }.getOrDefault(positionClock.position(0L))
             publishClockSnapshotLocked(pos)
             pos
+        }
+    }
+
+    /** Position to a fraction of a millisecond, for lining up two songs. */
+    internal fun exactPositionMs(): Double {
+        val currentLine = line
+        val hwFrame = sampleHardwareFrame(currentLine)
+        return synchronized(safeLock) {
+            positionClock.exactPosition(if (line === currentLine) updateOutputFrameLocked(hwFrame) else lastValidOutputFrame)
         }
     }
 
@@ -979,19 +1075,17 @@ class AudioRenderer internal constructor(
                 takeStreamTailLocked() to outputGeneration
             }
         for (chunk in pending) {
-            if (!shouldContinue() || !writeOutput(chunk.data, generation, chunk.playbackSpeed)) return false
+            if (!shouldContinue() || !writeOutput(chunk, generation)) return false
         }
         return drainOutput(generation, shouldContinue)
     }
 
-    /** Samples the silence skipper and tempo filter still hold at the end of a stream. */
+    /** Samples the silence skipper, the deck and the tempo filter still hold at the end of a stream. */
     private fun takeStreamTailLocked(): List<RenderedAudioChunk> =
         buildList {
             val tail = silenceSkipper.drain()
-            if (tail.isNotEmpty()) {
-                tempoProcessor?.process(tail) { add(RenderedAudioChunk(it, processorSpeed)) }
-                    ?: add(RenderedAudioChunk(tail, 1f))
-            }
+            if (tail.isNotEmpty()) renderDeckLocked(tail, ::add)
+            smartDjDeck.drain { audio, mediaMs, tempo -> addDeckOutputLocked(audio, mediaMs, tempo, ::add) }
             tempoProcessor?.process(null) { add(RenderedAudioChunk(it, processorSpeed)) }
         }
 
@@ -1007,7 +1101,7 @@ class AudioRenderer internal constructor(
                 tail to outputGeneration
             }
         for (chunk in pending) {
-            if (!shouldContinue() || !writeOutput(chunk.data, generation, chunk.playbackSpeed, shouldContinue)) return false
+            if (!shouldContinue() || !writeOutput(chunk, generation, shouldContinue)) return false
         }
         return synchronized(safeLock) { !closed && generation == outputGeneration && shouldContinue() }
     }
@@ -1022,6 +1116,7 @@ class AudioRenderer internal constructor(
             streamStartFrame = writtenFrameCount
             positionSpeed = playbackSpeed
             positionClock.reset(mediaMs, streamStartFrame, playbackSpeed)
+            startDeckLocked(mediaMs)
             silenceSkipper.reset()
             endingFade = false
             fadeEndFrame = Long.MAX_VALUE
@@ -1198,6 +1293,11 @@ class AudioRenderer internal constructor(
         if (shouldSwitch) scheduleLineSync()
     }
 
+    private companion object {
+        /** The stretching of a deck moves the song by less than that between two chunks. */
+        const val DECK_JUMP_MS = 0.5
+    }
+
     fun close() {
         val currentLine =
             synchronized(safeLock) {
@@ -1233,11 +1333,11 @@ internal class AudioPositionClock(
 ) {
     private data class Segment(
         val lineFrame: Long,
-        val mediaMs: Long,
+        val mediaMs: Double,
         val speed: Float,
     )
 
-    private val segments = mutableListOf(Segment(0L, 0L, 1f))
+    private val segments = mutableListOf(Segment(0L, 0.0, 1f))
     private var lastPositionMs = 0L
     private var anchorMs = 0L
     private var skippedFrames = 0L
@@ -1261,7 +1361,7 @@ internal class AudioPositionClock(
     ) {
         if (skippedFrames == 0L) return
         // Anchor trailing silence at the actual output boundary because tempo filters round frame counts.
-        segments += Segment(lineFrame, anchorMs + (outputFrames * 1_000.0 / sampleRate).toLong(), segments.last().speed)
+        segments += Segment(lineFrame, anchorMs + outputFrames * 1_000.0 / sampleRate, segments.last().speed)
     }
 
     @Synchronized
@@ -1275,21 +1375,33 @@ internal class AudioPositionClock(
         skippedFrames = 0
         silenceOffsets.clear()
         segments.clear()
-        segments += Segment(lineFrame, lastPositionMs, playbackSpeed)
+        segments += Segment(lineFrame, lastPositionMs.toDouble(), playbackSpeed)
     }
 
     @Synchronized
     fun changeSpeed(
         firstFrameAtNewSpeed: Long,
         playbackSpeed: Float,
+        jumpMs: Double = 0.0,
     ) {
         val previous = segments.last()
         segments +=
             Segment(
                 lineFrame = firstFrameAtNewSpeed,
-                mediaMs = positionIn(previous, firstFrameAtNewSpeed),
+                mediaMs = positionIn(previous, firstFrameAtNewSpeed) + jumpMs,
                 speed = playbackSpeed,
             )
+    }
+
+    /** Song time of the output from [lineFrame] on, when it does not simply continue. */
+    @Synchronized
+    fun anchor(
+        lineFrame: Long,
+        mediaMs: Double,
+        playbackSpeed: Float,
+    ) {
+        // Skipped silence is added again when a position is read.
+        segments += Segment(lineFrame, mediaMs - skippedFrames * 1_000.0 / sampleRate, playbackSpeed)
     }
 
     @Synchronized
@@ -1305,10 +1417,15 @@ internal class AudioPositionClock(
         return lastPositionMs
     }
 
+    /** Like [position], with fractions and also when a deck moved its song back. */
+    @Synchronized
+    fun exactPosition(lineFrame: Long): Double {
+        val position = positionIn(segments.lastOrNull { lineFrame >= it.lineFrame } ?: segments.first(), lineFrame)
+        return position + (silenceOffsets.lastOrNull { position >= it.first }?.second ?: 0L) * 1_000.0 / sampleRate
+    }
+
     private fun positionIn(
         segment: Segment,
         lineFrame: Long,
-    ): Long =
-        segment.mediaMs +
-            (((lineFrame - segment.lineFrame).coerceAtLeast(0L) * 1_000.0 * segment.speed) / sampleRate).toLong()
+    ): Double = segment.mediaMs + (lineFrame - segment.lineFrame).coerceAtLeast(0L) * 1_000.0 * segment.speed / sampleRate
 }

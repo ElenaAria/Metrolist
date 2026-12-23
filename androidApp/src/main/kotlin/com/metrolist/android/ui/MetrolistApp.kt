@@ -211,7 +211,6 @@ import com.metrolist.android.ui.screens.RecognitionHistoryScreen
 import com.metrolist.android.ui.screens.RecognitionScreen
 import com.metrolist.android.ui.screens.SearchScreen
 import com.metrolist.android.ui.screens.SettingsScreen
-import com.metrolist.android.ui.screens.SmartDjScreen
 import com.metrolist.android.ui.screens.settings.AndroidAboutScreen
 import com.metrolist.android.ui.screens.settings.AndroidAutoScreen
 import com.metrolist.android.ui.screens.settings.AndroidWrappedScreen
@@ -362,6 +361,7 @@ import com.metrolist.shared.ui.navigation.withPointerInput
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.ui.player.LocalPlayerPlatform
 import com.metrolist.shared.ui.player.PlayerScreen
+import com.metrolist.shared.ui.screens.SmartDjScreen
 import com.metrolist.shared.ui.screens.SupportPrompt
 import com.metrolist.shared.ui.screens.pageKey
 import com.metrolist.shared.ui.screens.toHomeSection
@@ -2656,7 +2656,12 @@ fun getEntryProvider(
             )
         }
         entry<Screen.SmartDj>(metadata = navTabMetadata) {
-            SmartDjScreen(onNavigateBack = { navigator.goBack() })
+            val playerConnection = LocalPlayerConnection.current
+            SmartDjScreen(
+                database = koinInject(),
+                onNavigateBack = { navigator.goBack() },
+                onPlayList = { songs, title -> playerConnection?.playQueue(songs, queueTitle = title, finite = true) },
+            )
         }
         entry<Screen.RecognitionHistory>(metadata = navTabMetadata) {
             RecognitionHistoryScreen(onNavigateBack = { navigator.goBack() })

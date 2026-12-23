@@ -106,6 +106,7 @@ import com.metrolist.shared.scrobble.ScrobbleManager
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.ResumeOnOpenMode
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.PodcastLibrary
@@ -910,6 +911,23 @@ object PlayerState {
             allowed = { !sleepTimerStopAfterCurrentSong && repeatMode != RepeatMode.ONE && !deviceConnect.isActive },
         )
     }
+    private val smartDj by lazy {
+        DesktopSmartDj(
+            scope = scope,
+            player = player,
+            queue = queue,
+            transitions = { transitions },
+            fetch = { fetchPlaybackResource(it) },
+            readSong = SongCacheManager::readSong,
+            reorder = ::arrangeQueue,
+            allowed = {
+                !sleepTimerStopAfterCurrentSong && repeatMode != RepeatMode.ONE && !deviceConnect.isActive &&
+                    // Guests of a Listen Together room could not follow songs that start in the middle.
+                    !castManager.state.value.isConnected && !ListenTogetherState.listenTogetherManager.isInRoom.value
+            },
+            mapDirectory = File(XdgUtils.getXdgCacheHome(), "metrolist/smartdj"),
+        )
+    }
 
     val isExpanded: Boolean get() = UiState.playerPresentation.isExpanded
     var isFullscreen: Boolean
@@ -1499,6 +1517,7 @@ object PlayerState {
         }
         playbackNetworkMonitor.setPlaybackActive(false)
         playbackNetworkMonitor.start()
+        smartDj.start()
         scope.launch {
             combine(player.playbackStateChanges, player.currentPlaybackResource) { _, resource ->
                 player.wantsPlayback && resource != null && resource.clientName != "local"
@@ -2485,7 +2504,7 @@ object PlayerState {
                     Triple(
                         crossfadeEnabled to crossfadeDuration,
                         Settings.shared.crossfadeGapless to repeatMode,
-                        Triple(sleepTimerStopAfterCurrentSong, sleepTimerFadeOut, deviceConnect.isActive),
+                        listOf(sleepTimerStopAfterCurrentSong, sleepTimerFadeOut, deviceConnect.isActive, SmartDj.isActive),
                     )
                 },
             ) { dur, _, speed, _, _ -> dur to speed }
@@ -2501,7 +2520,8 @@ object PlayerState {
                         return@collectLatest
                     }
                     val next = queue.peekNext()
-                    if (next == null || repeatMode == RepeatMode.ONE) {
+                    // A Smart DJ session prepares and starts its transitions itself.
+                    if (next == null || repeatMode == RepeatMode.ONE || SmartDj.isActive) {
                         player.setTransitionSampling(player.currentPlaybackInstanceId, null)
                         return@collectLatest
                     }
@@ -4571,8 +4591,11 @@ object PlayerState {
         )
     }
 
-    fun reorderQueue(order: List<Int>): Boolean {
-        if (isListenTogetherGuest() || Settings.shared.isQueueLocked) return false
+    fun reorderQueue(order: List<Int>): Boolean = !Settings.shared.isQueueLocked && arrangeQueue(order)
+
+    /** Reorders the queue for Smart DJ. The queue lock guards against stray drags, not against the DJ the user started. */
+    fun arrangeQueue(order: List<Int>): Boolean {
+        if (isListenTogetherGuest()) return false
         val expectedQueue = queue.snapshots.value
         if (order.size != expectedQueue.displayedItems.size || order.toSet() != expectedQueue.displayedItems.indices.toSet()) return false
         _explicitPlaybackGeneration.updateAndGet { it + 1 }

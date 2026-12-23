@@ -19,6 +19,7 @@ import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.playback.ffmpeg.Frame
 import com.metrolist.shared.playback.ffmpeg.HttpRangeInputStream
 import com.metrolist.shared.playback.ffmpeg.SabrInputStream
+import com.metrolist.shared.playback.ffmpeg.SmartDjDeck
 import com.metrolist.shared.playback.ffmpeg.directMediaHttpClient
 import com.metrolist.shared.playback.ffmpeg.isAudioOutputUnavailable
 import com.metrolist.shared.playback.playbackFailureCategoryFromSabr
@@ -181,6 +182,8 @@ class MusicPlayer(
         val resource: PlaybackResource?,
         val startPositionMs: Long,
         val fadeDurationMs: Long,
+        // A Smart DJ deck fades its song by itself, sample by sample.
+        val onDeck: Boolean = false,
     ) {
         var gain = 1f
         var job: Job? = null
@@ -1832,6 +1835,37 @@ class MusicPlayer(
         }
     }
 
+    /** Mixes the playing song in a Smart DJ session, or null before its output opens. */
+    val smartDjDeck: SmartDjDeck? get() = synchronized(playerLock) { audioPlayer }.smartDjDeck
+
+    /** Mixes the prepared next song in a Smart DJ session. */
+    val nextSmartDjDeck: SmartDjDeck? get() = synchronized(playerLock) { nextPlayer }?.smartDjDeck
+
+    val nextPlaybackPositionMs: Long get() = synchronized(playerLock) { nextPlayer }?.getFastCurrentPosition() ?: 0L
+
+    val nextPlaybackDurationMs: Long get() = synchronized(playerLock) { nextPlayer }?.getDuration() ?: 0L
+
+    val isNextPlaying: Boolean get() = synchronized(playerLock) { nextPlayer }?.isPlaying() == true
+
+    /** Exact positions of the playing and the next song at the same moment, or null unless both have an output. */
+    fun smartDjPositionsMs(): Pair<Double, Double>? {
+        val (current, next) = synchronized(playerLock) { audioPlayer to nextPlayer }
+        val before = current.exactPositionMs() ?: return null
+        val incoming = next?.exactPositionMs() ?: return null
+        val after = current.exactPositionMs() ?: return null
+        return (before + after) / 2 to incoming
+    }
+
+    /** Moves the prepared next song, which does not play yet, to [positionMs]. Blocks until it is there. */
+    fun cueNext(
+        token: PlaybackPreloadToken,
+        positionMs: Long,
+    ): Boolean {
+        if (!isPreloadedNextActive(token)) return false
+        val next = synchronized(playerLock) { nextPlayer } ?: return false
+        return next.seekToAwait(positionMs, CUE_TIMEOUT_MS) && isPreloadedNextActive(token)
+    }
+
     fun isPreloadedNextActive(token: PlaybackPreloadToken): Boolean =
         synchronized(playerLock) {
             val next = nextPlayer ?: return false
@@ -1877,6 +1911,7 @@ class MusicPlayer(
         initialTransitionGain: Float = 1f,
         startPlaying: Boolean? = null,
         fadeOutDurationMs: Long? = null,
+        fadeOutOnDeck: Boolean = false,
         beforeResume: () -> Unit = {},
     ): Boolean {
         finishFadingOut()
@@ -1946,6 +1981,7 @@ class MusicPlayer(
                         resource = previousResource,
                         startPositionMs = outgoing.getCurrentPosition(),
                         fadeDurationMs = fadeOutDurationMs,
+                        onDeck = fadeOutOnDeck,
                     )
                 fadingOut = tail
                 applyPlaybackGains()
@@ -1964,7 +2000,7 @@ class MusicPlayer(
         isCrossfading = initialTransitionGain < 1f && tail == null && fadeOutDurationMs == null
         val fading = tail
         if (fading != null) {
-            fading.job = scope.launch { runFadeOut(fading) }
+            fading.job = scope.launch { if (fading.onDeck) awaitDeckFadeOut(fading) else runFadeOut(fading) }
             return true
         }
         stoppedPlayback?.let { (instanceId, positionMs) ->
@@ -2022,6 +2058,32 @@ class MusicPlayer(
         }
         // Gains apply when PCM is queued, so the muted tail stays open until its queued audio has played.
         delay(tail.player.queuedOutputMs().coerceIn(0L, 1_000L))
+        finishFadingOut(tail)
+    }
+
+    /** Keeps the outgoing song of a Smart DJ transition until its deck has faded it out. */
+    private suspend fun awaitDeckFadeOut(tail: FadingOutPlayer) {
+        val deadlineNs = System.nanoTime() + (tail.fadeDurationMs + FADE_OUT_STALL_TIMEOUT_MS) * 1_000_000L
+        while (currentCoroutineContext().isActive) {
+            val finished =
+                synchronized(playerLock) {
+                    if (fadingOut !== tail) return
+                    val positionMs = tail.player.getCurrentPosition()
+                    tail.reporter?.onPlaybackSample(
+                        playbackInstanceId = tail.instanceId,
+                        resource = tail.resource,
+                        positionMs = positionMs,
+                        isRendering = tail.player.isPlaying(),
+                        wantsPlayback = tail.player.wantsPlayback,
+                        playbackSpeed = _playbackSpeed.value,
+                    )
+                    val cue = tail.player.smartDjDeck?.cue
+                    cue == null || tail.player.reachedEnd || System.nanoTime() >= deadlineNs ||
+                        cue.progressAt(positionMs.toDouble()) >= 1f
+                }
+            if (finished) break
+            delay(FADE_OUT_FRAME_MS)
+        }
         finishFadingOut(tail)
     }
 
@@ -2852,6 +2914,7 @@ class MusicPlayer(
         private const val HTTP_AUDIO_READ_AHEAD_CHUNK_BYTES = 524_288L
         private const val RELEASE_STATS_TIMEOUT_MS = 1_000L
         private const val RECOVERY_SEEK_TIMEOUT_MS = 15_000L
+        private const val CUE_TIMEOUT_MS = 5_000L
     }
 }
 

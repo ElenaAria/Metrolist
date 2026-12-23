@@ -29,7 +29,8 @@ import kotlin.math.nextDown
 import kotlin.time.Duration.Companion.milliseconds
 
 object DirectPlaybackCache {
-    private const val MAX_CAPTURES = 8
+    // Room for the songs a Smart DJ performance chooses from; the byte budget usually sets the limit.
+    private const val MAX_CAPTURES = 16
     private const val MAX_CAPTURE_BYTES = 512L * 1024 * 1024
     private const val UNKNOWN_SIZE_STAGING_HEADROOM_BYTES = 16L * 1024 * 1024
     private const val FETCH_RANGE_TRANSIENT_RETRIES = 2

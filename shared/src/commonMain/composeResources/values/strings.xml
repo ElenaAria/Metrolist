@@ -6114,6 +6114,15 @@
     <string name="smart_dj_reason_loop">Loops the build</string>
     <string name="smart_dj_reason_loudness">Loudness matched</string>
     <string name="smart_dj_reason_live_ending">Skips the live ending</string>
+    <string name="smart_dj_start_performance">DJ performance</string>
+    <string name="smart_dj_start_performance_desc">Analyzes the coming songs, plays the one that fits best, and enters and leaves songs wherever it sounds good.</string>
+    <string name="smart_dj_performance_active">DJ performance is on</string>
+    <string name="smart_dj_line_up_analyzed">%1$d of %2$d coming songs analyzed</string>
+    <string name="smart_dj_reason_after_peak">Leaves after the peak</string>
+    <string name="smart_dj_reason_build_into_drop">Build-up leads into the next drop</string>
+    <string name="smart_dj_reason_mid_song">Enters mid-song</string>
+    <string name="smart_dj_reason_energy_up">Raises the energy</string>
+    <string name="smart_dj_reason_energy_down">Brings the energy down</string>
     <string name="smart_dj_genre_electronic">Electronic</string>
     <string name="smart_dj_genre_hip_hop">Hip-hop</string>
     <string name="smart_dj_genre_pop">Pop</string>

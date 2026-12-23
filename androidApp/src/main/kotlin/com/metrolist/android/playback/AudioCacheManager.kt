@@ -9,6 +9,7 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteFullException
+import android.media.MediaExtractor
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -39,11 +40,13 @@ import com.metrolist.shared.network.sharedOkHttpClient
 import com.metrolist.shared.playback.CACHED_AUDIO_PROFILE_ID
 import com.metrolist.shared.playback.PlaybackHttpStatusCarrier
 import com.metrolist.shared.playback.PlaybackPreCache
+import com.metrolist.shared.playback.SmartDjMapFiles
 import com.metrolist.shared.playback.canReuseCachedAudio
 import com.metrolist.shared.playback.downloadSabrAudio
 import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.playback.ffmpeg.SabrInputStream
 import com.metrolist.shared.playback.findPlaybackHttpStatusCode
+import com.metrolist.shared.playback.readWholeSong
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.storage.audioCacheBudget
 import com.metrolist.shared.youtube.playback.PlaybackResource
@@ -291,6 +294,7 @@ class AudioCacheManager(
     private val storageLock = AudioStorageLock()
     private val cacheGeneration = AtomicLong()
     internal val sabrPlaybackCache = SabrPlaybackCache()
+    internal val smartDjMaps = SmartDjMapFiles(File(context.cacheDir, "smartdj"))
 
     suspend fun isDownloaded(
         songId: String,
@@ -417,6 +421,48 @@ class AudioCacheManager(
         if (Settings.shared.maxSongCacheSize == 0) return 0L
         val configured = Settings.shared.maxSongCacheSize.toLong() * 1024L * 1024L
         return if (configured < 0L) MAX_AUDIO_BYTES else minOf(MAX_AUDIO_BYTES, configured)
+    }
+
+    /**
+     * Opens the complete audio of [resource] for [read], loading what is missing.
+     *
+     * @param mayLoad false to take only songs that are stored or that playback has begun to load
+     * @return the result of [read], or null when the whole song cannot be had
+     */
+    internal suspend fun <T : Any> readSong(
+        resource: PlaybackResource,
+        mayLoad: Boolean,
+        read: suspend (MediaExtractor) -> T?,
+    ): T? {
+        suspend fun open(setSource: MediaExtractor.() -> Unit): T? {
+            val extractor = MediaExtractor()
+            return try {
+                extractor.setSource()
+                read(extractor)
+            } finally {
+                extractor.release()
+            }
+        }
+        return when {
+            isContentUri(resource.url) -> {
+                open { setDataSource(context, resource.url.toUri(), null) }
+            }
+
+            // Audio of older app versions is scattered over cache files that no extractor reads.
+            resource.url.startsWith("${LegacyAudioFile.SCHEME}:") -> {
+                null
+            }
+
+            else -> {
+                readWholeSong(
+                    resource = resource,
+                    captures = playbackCaptureDirectory(context),
+                    budgetBytes = currentPlaybackCaptureBudget(),
+                    audioQuality = playbackAudioQuality(),
+                    mayLoad = mayLoad,
+                ) { file -> open { setDataSource(file.path) } }
+            }
+        }
     }
 
     suspend fun prefetchPlayback(

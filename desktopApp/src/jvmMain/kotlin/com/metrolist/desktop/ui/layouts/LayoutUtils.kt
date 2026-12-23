@@ -211,6 +211,7 @@ object LayoutUtils {
             Screen.History,
             Screen.Statistics,
             Screen.ListenTogether,
+            Screen.SmartDj,
             -> {
                 clearContentSelection(clearSearch = true)
             }

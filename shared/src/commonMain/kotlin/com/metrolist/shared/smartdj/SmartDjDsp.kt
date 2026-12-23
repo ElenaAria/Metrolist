@@ -204,6 +204,19 @@ enum class SmartDjTransitionStyle {
     REWIND,
 }
 
+/**
+ * The moment of a performance blend in which the songs trade places, as DJs do on the first beat of a phrase: until
+ * then the outgoing song keeps its bass and mids and the incoming one only adds its highs, afterwards the other way
+ * round. So two basslines or two voices never play together, whether or not the analysis noticed them.
+ *
+ * @property at progress of the fade at the first beat of the new phrase
+ * @property beat length of one beat as a share of the fade
+ */
+data class SmartDjSwap(
+    val at: Float,
+    val beat: Float,
+)
+
 /** What one deck's effect chain does for the current audio block. */
 data class SmartDjDeckControl(
     val role: SmartDjDeckRole = SmartDjDeckRole.SOLO,
@@ -223,6 +236,8 @@ data class SmartDjDeckControl(
     val loopMs: Long = 0L,
     /** Spacing of the transition echo, in song time. */
     val echoDelayMs: Int = DEFAULT_ECHO_DELAY_MS,
+    /** Where a performance blend hands over bass and mids, or null for the gradual handover. */
+    val swap: SmartDjSwap? = null,
 ) {
     val engaged: Boolean get() = role != SmartDjDeckRole.SOLO || abs(userFilter) >= USER_FILTER_DEADZONE || userEcho
 
@@ -293,13 +308,77 @@ object SmartDjCurves {
     /** Read speed of a rewind, rising from normal to fast backwards. */
     fun rewindRate(p: Float): Float = 1f + 7f * smoothstep(0f, REWIND_END, p)
 
+    /** High-pass of one deck around a [swap]: the outgoing bass leaves within the last beat, the incoming one lands on the first. */
+    fun swapHighPassHz(
+        role: SmartDjDeckRole,
+        swap: SmartDjSwap,
+        p: Float,
+    ): Float =
+        when (role) {
+            SmartDjDeckRole.OUTGOING -> {
+                logSweep(
+                    BASS_FLOOR_HZ,
+                    SWAP_CUT_HZ,
+                    smoothstep(swap.at - swap.beat, swap.at - swap.beat * 0.25f, p),
+                )
+            }
+
+            SmartDjDeckRole.INCOMING -> {
+                logSweep(SWAP_CUT_HZ, BASS_FLOOR_HZ, smoothstep(swap.at - swap.beat * 0.25f, swap.at, p))
+            }
+
+            SmartDjDeckRole.SOLO -> {
+                BASS_FLOOR_HZ
+            }
+        }
+
+    /** Highs and mids of one deck around a [swap], as (highDb, midDb). */
+    fun swapBandsDb(
+        role: SmartDjDeckRole,
+        swap: SmartDjSwap,
+        p: Float,
+    ): Pair<Float, Float> =
+        when (role) {
+            SmartDjDeckRole.INCOMING -> {
+                -SWAP_HIGH_CUT_DB * (1f - smoothstep(0f, swap.at * 0.8f, p)) to
+                    -SWAP_MID_CUT_DB * (1f - smoothstep(swap.at - swap.beat * 0.25f, swap.at, p))
+            }
+
+            SmartDjDeckRole.OUTGOING -> {
+                -HIGH_CUT_DB * smoothstep(swap.at, 1f, p) to
+                    -SWAP_MID_CUT_DB * smoothstep(swap.at - swap.beat * 0.5f, swap.at + swap.beat * 0.25f, p)
+            }
+
+            SmartDjDeckRole.SOLO -> {
+                0f to 0f
+            }
+        }
+
+    /** Player volumes (outgoing, incoming) of a blend around a [swap]: neither song dips before the handover. */
+    fun swapGains(
+        swap: SmartDjSwap,
+        p: Float,
+    ): Pair<Float, Float> {
+        if (!p.isFinite() || p <= 0f) return 1f to if (swap.at <= 0f && p >= 0f) 1f else 0f
+        if (p >= 1f) return 0f to 1f
+        val outgoing = cos(smoothstep(swap.at, 1f, p) * HALF_PI)
+        val incoming = if (swap.at <= 0f) 1f else sin(smoothstep(0f, swap.at * 0.7f, p) * HALF_PI)
+        return outgoing.coerceIn(0f, 1f) to incoming.coerceIn(0f, 1f)
+    }
+
     const val REWIND_END = 0.5f
+    private const val SWAP_CUT_HZ = 300f
+    private const val SWAP_MID_CUT_DB = 15f
+    private const val SWAP_HIGH_CUT_DB = 9f
     private const val EARLY_SWAP_START = 0.1f
     private const val EARLY_SWAP_END = 0.3f
     private const val HIGH_CUT_DB = 15f
     private const val MID_CUT_DB = 12f
 
-    fun echoAmount(p: Float): Float = smoothstep(ECHO_START, ECHO_END, p)
+    fun echoAmount(
+        p: Float,
+        swap: SmartDjSwap? = null,
+    ): Float = if (swap == null) smoothstep(ECHO_START, ECHO_END, p) else smoothstep(swap.at - swap.beat, swap.at, p)
 
     /**
      * DJ-style volume curves. The incoming track rises to full level by the middle of the fade while the
@@ -307,11 +386,13 @@ object SmartDjCurves {
      */
     fun gains(p: Float): Pair<Float, Float> = gains(SmartDjTransitionStyle.BLEND, p)
 
-    /** Player volumes (outgoing, incoming) for [style] at progress [p]. */
+    /** Player volumes (outgoing, incoming) for [style] at progress [p], around [swap] when the blend has one. */
     fun gains(
         style: SmartDjTransitionStyle,
         p: Float,
+        swap: SmartDjSwap? = null,
     ): Pair<Float, Float> {
+        if (swap != null) return swapGains(swap, p)
         if (!p.isFinite() || p <= 0f) return 1f to 0f
         if (p >= 1f) return 0f to 1f
         val (outgoing, incoming) =
@@ -486,6 +567,10 @@ class SmartDjDeckEffects(
                     SmartDjCurves.logSweep(SmartDjCurves.BASS_FLOOR_HZ, 1_500f, SmartDjCurves.smoothstep(0f, 0.85f, p))
                 }
 
+                control.swap != null -> {
+                    SmartDjCurves.swapHighPassHz(role, control.swap, p)
+                }
+
                 control.bassSwap && role == SmartDjDeckRole.OUTGOING -> {
                     SmartDjCurves.outgoingHighPassHz(p, early = control.earlyBassSwap)
                 }
@@ -509,8 +594,8 @@ class SmartDjDeckEffects(
             incomingLowPass.apply(work, frames, highPass = false, lowPassHz)
         }
 
-        if (control.threeBand && role != SmartDjDeckRole.SOLO) {
-            val (highDb, midDb) = SmartDjCurves.threeBandDb(role, p)
+        if ((control.threeBand || control.swap != null) && role != SmartDjDeckRole.SOLO) {
+            val (highDb, midDb) = control.swap?.let { SmartDjCurves.swapBandsDb(role, it, p) } ?: SmartDjCurves.threeBandDb(role, p)
             highShelf.apply(work, frames, SmartDjTunableEq.Kind.HIGH_SHELF, 3_000f, highDb)
             midPeak.apply(work, frames, SmartDjTunableEq.Kind.MID_PEAK, 1_000f, midDb)
         } else {
@@ -544,7 +629,7 @@ class SmartDjDeckEffects(
                 delayFrames = control.echoDelayMs * sampleRate / 1000,
                 feedback = ECHO_FEEDBACK,
                 dampCoef = echo.dampingCoefficient(ECHO_DAMPING_HZ),
-                wet = ECHO_WET * SmartDjCurves.echoAmount(p),
+                wet = ECHO_WET * SmartDjCurves.echoAmount(p, control.swap),
             )
             echoDirty = true
         } else if (echoDirty) {

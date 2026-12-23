@@ -1,4 +1,4 @@
-package com.metrolist.android.ui.screens
+package com.metrolist.shared.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -56,7 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.metrolist.android.playback.LocalPlayerConnection
+import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.back
 import com.metrolist.shared.generated.resources.smart_dj
@@ -81,6 +81,7 @@ import com.metrolist.shared.generated.resources.smart_dj_genre_unsteady
 import com.metrolist.shared.generated.resources.smart_dj_home_subtitle
 import com.metrolist.shared.generated.resources.smart_dj_last_mix
 import com.metrolist.shared.generated.resources.smart_dj_like_mix
+import com.metrolist.shared.generated.resources.smart_dj_line_up_analyzed
 import com.metrolist.shared.generated.resources.smart_dj_live
 import com.metrolist.shared.generated.resources.smart_dj_mix_mode
 import com.metrolist.shared.generated.resources.smart_dj_mix_now
@@ -116,8 +117,13 @@ import com.metrolist.shared.generated.resources.smart_dj_opt_rewind
 import com.metrolist.shared.generated.resources.smart_dj_opt_rewind_desc
 import com.metrolist.shared.generated.resources.smart_dj_opt_vocals
 import com.metrolist.shared.generated.resources.smart_dj_opt_vocals_desc
+import com.metrolist.shared.generated.resources.smart_dj_performance_active
+import com.metrolist.shared.generated.resources.smart_dj_reason_after_peak
+import com.metrolist.shared.generated.resources.smart_dj_reason_build_into_drop
 import com.metrolist.shared.generated.resources.smart_dj_reason_chorus
 import com.metrolist.shared.generated.resources.smart_dj_reason_drop
+import com.metrolist.shared.generated.resources.smart_dj_reason_energy_down
+import com.metrolist.shared.generated.resources.smart_dj_reason_energy_up
 import com.metrolist.shared.generated.resources.smart_dj_reason_far
 import com.metrolist.shared.generated.resources.smart_dj_reason_intro
 import com.metrolist.shared.generated.resources.smart_dj_reason_key_clash
@@ -125,6 +131,7 @@ import com.metrolist.shared.generated.resources.smart_dj_reason_key_match
 import com.metrolist.shared.generated.resources.smart_dj_reason_live_ending
 import com.metrolist.shared.generated.resources.smart_dj_reason_loop
 import com.metrolist.shared.generated.resources.smart_dj_reason_loudness
+import com.metrolist.shared.generated.resources.smart_dj_reason_mid_song
 import com.metrolist.shared.generated.resources.smart_dj_reason_phrase
 import com.metrolist.shared.generated.resources.smart_dj_reason_silence
 import com.metrolist.shared.generated.resources.smart_dj_reason_tempo
@@ -138,6 +145,8 @@ import com.metrolist.shared.generated.resources.smart_dj_settings_desc
 import com.metrolist.shared.generated.resources.smart_dj_start
 import com.metrolist.shared.generated.resources.smart_dj_start_choices
 import com.metrolist.shared.generated.resources.smart_dj_start_choices_desc
+import com.metrolist.shared.generated.resources.smart_dj_start_performance
+import com.metrolist.shared.generated.resources.smart_dj_start_performance_desc
 import com.metrolist.shared.generated.resources.smart_dj_start_queue
 import com.metrolist.shared.generated.resources.smart_dj_start_queue_desc
 import com.metrolist.shared.generated.resources.smart_dj_start_recommendations
@@ -157,7 +166,6 @@ import com.metrolist.shared.generated.resources.smart_dj_tempo_matched
 import com.metrolist.shared.generated.resources.smart_dj_tempo_pair
 import com.metrolist.shared.model.SearchFilter
 import com.metrolist.shared.model.SongItem
-import com.metrolist.shared.playback.MusicQueueState
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjDeckLive
@@ -172,8 +180,12 @@ import com.metrolist.shared.smartdj.SmartDjTransitionStyle
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
+import com.metrolist.shared.ui.playback.LocalPlaybackController
+import com.metrolist.shared.ui.playback.PlaybackController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
@@ -182,13 +194,38 @@ import kotlin.math.roundToInt
 
 private const val SMART_DJ_CHOICE_COUNT = 3
 
+/** A performance needs songs to choose from; with fewer ahead it plays the radio of the current song. */
+private const val SMART_DJ_PERFORMANCE_SONGS = 4
+
+private data class SmartDjQueue(
+    val current: SongItem? = null,
+    val songs: List<SongItem> = emptyList(),
+    val index: Int = -1,
+) {
+    val upcoming: List<SongItem> get() = if (index in songs.indices) songs.subList(index + 1, songs.size) else emptyList()
+}
+
+/**
+ * Starts and steers Smart DJ sessions.
+ *
+ * @param onPlayList plays the songs of a smart list under its title and nothing after them
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SmartDjScreen(onNavigateBack: () -> Unit) {
-    val playerConnection = LocalPlayerConnection.current
+fun SmartDjScreen(
+    database: MusicDatabase,
+    onNavigateBack: () -> Unit,
+    onPlayList: (songs: List<SongItem>, title: String) -> Unit,
+) {
+    val controller = LocalPlaybackController.current
     val djState by SmartDj.state.collectAsState()
-    val currentSong = playerConnection?.currentSong?.collectAsState()?.value
-    val queueState = playerConnection?.queueState?.collectAsState()?.value ?: MusicQueueState()
+    val queue by remember(controller) {
+        controller.presentationState
+            .map { SmartDjQueue(it.currentSong, it.queue, it.currentQueueIndex) }
+            .distinctUntilChanged()
+    }.collectAsState(SmartDjQueue())
+    val currentSong = queue.current
+    val performing = djState.active && djState.source == SmartDjSource.PERFORMANCE
     var mixMode by remember { mutableStateOf(SmartDj.mixMode) }
 
     Scaffold(
@@ -231,7 +268,14 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
                             Icon(MetrolistIconsOutlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(28.dp))
                             Spacer(Modifier.size(12.dp))
                             Text(
-                                text = stringResource(if (djState.active) Res.string.smart_dj_active else Res.string.smart_dj),
+                                text =
+                                    stringResource(
+                                        when {
+                                            performing -> Res.string.smart_dj_performance_active
+                                            djState.active -> Res.string.smart_dj_active
+                                            else -> Res.string.smart_dj
+                                        },
+                                    ),
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -258,106 +302,61 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
                 item(key = "live") { SmartDjLivePanel() }
             }
 
-            item(key = "smart-lists") { SmartListsSection(currentSong?.id) }
+            item(key = "smart-lists") { SmartListsSection(database, currentSong?.id, onPlayList) }
             item(key = "settings") { SmartDjSettingsSection() }
 
-            item(key = "mode") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(Res.string.smart_dj_mix_mode), style = MaterialTheme.typography.titleMedium)
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        SmartDjMixMode.entries.forEachIndexed { index, mode ->
-                            SegmentedButton(
-                                selected = mixMode == mode,
-                                onClick = {
-                                    SmartDj.mixMode = mode
-                                    mixMode = mode
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index, SmartDjMixMode.entries.size),
-                            ) {
-                                Text(
-                                    stringResource(
-                                        if (mode ==
-                                            SmartDjMixMode.SMART
-                                        ) {
-                                            Res.string.smart_dj_mode_smart
-                                        } else {
-                                            Res.string.smart_dj_mode_beatmatch
-                                        },
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        stringResource(
-                            if (mixMode ==
-                                SmartDjMixMode.SMART
-                            ) {
-                                Res.string.smart_dj_mode_smart_desc
-                            } else {
-                                Res.string.smart_dj_mode_beatmatch_desc
-                            },
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            val song = currentSong
-            if (!djState.active) {
-                item(key = "start") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(stringResource(Res.string.smart_dj_start), style = MaterialTheme.typography.titleMedium)
-                        if (playerConnection != null) {
-                            SmartDjSeedSearch { seed ->
-                                SmartDj.start(SmartDjSource.RECOMMENDATIONS, seed)
-                                playerConnection.startRadio(seed)
-                            }
-                        }
-                        if (song == null || playerConnection == null) {
-                            Text(stringResource(Res.string.smart_dj_no_song), style = MaterialTheme.typography.bodyMedium)
-                        } else {
-                            SmartDjStartOption(
-                                title = stringResource(Res.string.smart_dj_start_recommendations),
-                                description = stringResource(Res.string.smart_dj_start_recommendations_desc, song.title),
-                                primary = true,
-                            ) {
-                                SmartDj.start(SmartDjSource.RECOMMENDATIONS, song)
-                                playerConnection.startRadio(song)
-                            }
-                            SmartDjStartOption(
-                                title = stringResource(Res.string.smart_dj_start_choices),
-                                description = stringResource(Res.string.smart_dj_start_choices_desc),
-                            ) {
-                                SmartDj.start(SmartDjSource.CHOICES, song)
-                                playerConnection.startRadio(song)
-                            }
-                            SmartDjStartOption(
-                                title = stringResource(Res.string.smart_dj_start_queue),
-                                description = stringResource(Res.string.smart_dj_start_queue_desc),
-                            ) {
-                                SmartDj.start(SmartDjSource.PLAYLIST, song)
-                                val entries = queueState.entries
-                                val current = queueState.currentIndex
-                                if (current in entries.indices && entries.size - current > 2) {
-                                    val upcoming = entries.subList(current, entries.size)
-                                    val ordered = SmartDjPlanner.orderByTempo(upcoming, 0) { SmartDj.Tempos.get(it.song.id) }
-                                    if (ordered != upcoming) {
-                                        playerConnection.reorderQueueEntries(
-                                            entries.subList(0, current).map { it.key } + ordered.map { it.key },
-                                        )
-                                    }
+            // A performance matches tempos and beats wherever the songs allow it.
+            if (!performing) {
+                item(key = "mode") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(Res.string.smart_dj_mix_mode), style = MaterialTheme.typography.titleMedium)
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            SmartDjMixMode.entries.forEachIndexed { index, mode ->
+                                SegmentedButton(
+                                    selected = mixMode == mode,
+                                    onClick = {
+                                        SmartDj.mixMode = mode
+                                        mixMode = mode
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index, SmartDjMixMode.entries.size),
+                                ) {
+                                    Text(
+                                        stringResource(
+                                            if (mode ==
+                                                SmartDjMixMode.SMART
+                                            ) {
+                                                Res.string.smart_dj_mode_smart
+                                            } else {
+                                                Res.string.smart_dj_mode_beatmatch
+                                            },
+                                        ),
+                                    )
                                 }
                             }
                         }
+                        Text(
+                            stringResource(
+                                if (mixMode ==
+                                    SmartDjMixMode.SMART
+                                ) {
+                                    Res.string.smart_dj_mode_smart_desc
+                                } else {
+                                    Res.string.smart_dj_mode_beatmatch_desc
+                                },
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
 
-            if (djState.active && djState.source == SmartDjSource.CHOICES && playerConnection != null) {
-                val current = queueState.currentIndex
-                val upcoming = queueState.entries.drop(current + 1).take(SMART_DJ_CHOICE_COUNT)
+            if (!djState.active) {
+                item(key = "start") { SmartDjStartOptions(controller, queue) }
+            }
+
+            if (djState.active && djState.source == SmartDjSource.CHOICES) {
+                val upcoming = queue.upcoming.take(SMART_DJ_CHOICE_COUNT)
                 if (upcoming.isNotEmpty()) {
                     item(key = "choices_header") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -369,55 +368,107 @@ fun SmartDjScreen(onNavigateBack: () -> Unit) {
                             )
                         }
                     }
-                    upcoming.forEachIndexed { index, entry ->
-                        item(key = "choice_${entry.key}") {
-                            val tempo = SmartDj.Tempos.get(entry.song.id)
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color =
-                                    if (index ==
-                                        0
-                                    ) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainer
-                                    },
-                                modifier =
-                                    Modifier.fillMaxWidth().clickable(enabled = index > 0) {
-                                        val nextKey = queueState.entries.getOrNull(current + 1)?.key ?: return@clickable
-                                        playerConnection.moveQueueEntry(entry.key, nextKey, null)
-                                    },
-                            ) {
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                    Text(
-                                        entry.song.title,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                    upcoming.forEachIndexed { offset, song ->
+                        item(key = "choice_${offset}_${song.id}") {
+                            SmartDjChoice(song, next = offset == 0) {
+                                val next = queue.index + 1
+                                val _ =
+                                    controller.arrangeQueue(
+                                        queue.songs.indices
+                                            .toMutableList()
+                                            .apply { add(next, removeAt(next + offset)) },
                                     )
-                                    val subtitle =
-                                        listOfNotNull(
-                                            entry.song.artists
-                                                .joinToString { it.name }
-                                                .ifBlank { null },
-                                            tempo?.let { stringResource(Res.string.smart_dj_tempo, it.roundToInt()) },
-                                        ).joinToString(" · ")
-                                    if (subtitle.isNotEmpty()) {
-                                        Text(
-                                            subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
                 }
             }
             item(key = "spacer") { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun SmartDjStartOptions(
+    controller: PlaybackController,
+    queue: SmartDjQueue,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(Res.string.smart_dj_start), style = MaterialTheme.typography.titleMedium)
+        SmartDjSeedSearch { seed ->
+            SmartDj.start(SmartDjSource.RECOMMENDATIONS, seed)
+            controller.startRadio(seed)
+        }
+        val song = queue.current
+        if (song == null) {
+            Text(stringResource(Res.string.smart_dj_no_song), style = MaterialTheme.typography.bodyMedium)
+            return@Column
+        }
+        SmartDjStartOption(
+            title = stringResource(Res.string.smart_dj_start_performance),
+            description = stringResource(Res.string.smart_dj_start_performance_desc),
+            primary = true,
+        ) {
+            SmartDj.start(SmartDjSource.PERFORMANCE, song)
+            if (queue.upcoming.size < SMART_DJ_PERFORMANCE_SONGS) controller.startRadio(song)
+        }
+        SmartDjStartOption(
+            title = stringResource(Res.string.smart_dj_start_recommendations),
+            description = stringResource(Res.string.smart_dj_start_recommendations_desc, song.title),
+        ) {
+            SmartDj.start(SmartDjSource.RECOMMENDATIONS, song)
+            controller.startRadio(song)
+        }
+        SmartDjStartOption(
+            title = stringResource(Res.string.smart_dj_start_choices),
+            description = stringResource(Res.string.smart_dj_start_choices_desc),
+        ) {
+            SmartDj.start(SmartDjSource.CHOICES, song)
+            controller.startRadio(song)
+        }
+        SmartDjStartOption(
+            title = stringResource(Res.string.smart_dj_start_queue),
+            description = stringResource(Res.string.smart_dj_start_queue_desc),
+        ) {
+            SmartDj.start(SmartDjSource.PLAYLIST, song)
+            if (queue.upcoming.size > 1) {
+                val upcoming = (queue.index..queue.songs.lastIndex).toList()
+                val ordered = SmartDjPlanner.orderByTempo(upcoming, 0) { SmartDj.Tempos.get(queue.songs[it].id) }
+                if (ordered != upcoming) {
+                    val _ = controller.arrangeQueue((0 until queue.index).toList() + ordered)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartDjChoice(
+    song: SongItem,
+    next: Boolean,
+    onChoose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (next) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().clickable(enabled = !next, onClick = onChoose),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(song.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val subtitle =
+                listOfNotNull(
+                    song.artists.joinToString { it.name }.ifBlank { null },
+                    SmartDj.Tempos.get(song.id)?.let { stringResource(Res.string.smart_dj_tempo, it.roundToInt()) },
+                ).joinToString(" · ")
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -520,6 +571,16 @@ private fun SmartDjLivePanel() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            live.lineUp?.let { (analyzed, songs) ->
+                if (analyzed < songs) {
+                    Text(
+                        stringResource(Res.string.smart_dj_line_up_analyzed, analyzed, songs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -800,6 +861,11 @@ private fun smartDjReasonName(reason: SmartDjMixReason): String =
             SmartDjMixReason.LOOPED_BUILD -> Res.string.smart_dj_reason_loop
             SmartDjMixReason.LOUDNESS_MATCHED -> Res.string.smart_dj_reason_loudness
             SmartDjMixReason.SKIPS_LIVE_ENDING -> Res.string.smart_dj_reason_live_ending
+            SmartDjMixReason.LEAVES_AFTER_PEAK -> Res.string.smart_dj_reason_after_peak
+            SmartDjMixReason.BUILD_INTO_DROP -> Res.string.smart_dj_reason_build_into_drop
+            SmartDjMixReason.MID_SONG_ENTRY -> Res.string.smart_dj_reason_mid_song
+            SmartDjMixReason.ENERGY_UP -> Res.string.smart_dj_reason_energy_up
+            SmartDjMixReason.ENERGY_DOWN -> Res.string.smart_dj_reason_energy_down
         },
     )
 
