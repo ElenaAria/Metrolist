@@ -791,7 +791,6 @@ internal class AndroidQueueTransitions(
                 if (current !in state.entries.indices) return emptyList()
                 return state.entries
                     .subList(current, minOf(state.entries.size, current + limit + 1))
-                    .filterIndexed { index, entry -> index == 0 || canMapSmartDj(entry.song) }
                     .map { SmartDjTrack(it.key, it.song) }
             }
 
