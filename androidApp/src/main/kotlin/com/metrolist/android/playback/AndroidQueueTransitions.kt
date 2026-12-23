@@ -412,14 +412,7 @@ internal class AndroidQueueTransitions(
                 ?.takeIf { it.id == trigger.nextVideoId } ?: return
         if (SoundProof.matches(nextSong)) return
         val sourceSong = SongMetadataState.apply(nextSong)
-        val wantNextVideo =
-            shouldRequestQueueVideo(
-                isVideoSong = nextSong.isVideoSong,
-                isVideoModeActive = Settings.shared.videoViewerVisible,
-                isLocal = nextSong.isLocal || nextSong.id.startsWith("local_"),
-                isPodcast = nextSong.isPodcast,
-                videoPlaybackEnabled = Settings.shared.musicVideoPlaybackEnabled,
-            )
+        val wantNextVideo = wantsVideo(nextSong)
         val attempt = NextTrackPreloadAttempt(trigger.currentPlaybackInstanceId, nextSong.id, wantNextVideo)
         if (nextTrackPreloadAttempt == attempt) return
         cancelNextTrackPreload(resetAttempt = false)
@@ -780,6 +773,9 @@ internal class AndroidQueueTransitions(
     // The plan of the running mix, which tells a performance where the song came in.
     private var smartDjRunningPlan: SmartDjMixPlan? = null
 
+    // The audio each queued song was last found to play. Music videos can play the audio track of their song.
+    private val smartDjAudioIds = mutableMapOf<String, String>()
+
     private val smartDjPerforming: Boolean
         get() = SmartDj.state.value.let { it.active && it.source == SmartDjSource.PERFORMANCE }
 
@@ -808,6 +804,13 @@ internal class AndroidQueueTransitions(
                 get() =
                     isCrossfading || AndroidDeviceConnect.manager.remote.isActive || AndroidListenTogetherManager.isGuestPlaybackLocked
 
+            override fun audioId(song: SongItem): String {
+                if (song.id == player.currentPlaybackResource.value?.videoId) return song.id
+                val prepared = nextTrackPreloadResource?.takeIf { nextTrackPreloadToken?.queueSongId == song.id }
+                if (prepared != null) smartDjAudioIds[song.id] = prepared.videoId
+                return smartDjAudioIds[song.id] ?: song.id
+            }
+
             override fun playNext(track: SmartDjTrack): Boolean {
                 val state = player.queueState.value
                 val from = state.entries.indexOfFirst { it.key == track.key }
@@ -830,35 +833,34 @@ internal class AndroidQueueTransitions(
         !song.isPodcast && !song.isLive && !song.isUnavailable && !SoundProof.matches(song) &&
             (song.duration ?: 0) * 1_000L <= SMART_DJ_MAX_SONG_MS
 
-    /** Maps the audio that will play for [song], which for a music video can be its audio track. */
+    /** Maps the audio that will play for [song], which for a music video can be the audio track of its song. */
     private suspend fun mapSmartDjSong(song: SongItem): SmartDjSongMap? {
         if (!canMapSmartDj(song)) return null
-        SmartDj.Maps.recall(song.id)?.let { return it }
-        val playing = player.currentPlaybackResource.value?.takeIf { player.currentSong.value?.id == song.id }
-        val resource =
-            playing ?: run {
-                val sourceSong = SongMetadataState.apply(song)
-                val selection =
-                    resolveAndroidAudioTrackSelection(
-                        sourceSong = sourceSong,
-                        positionMs = 0L,
-                        wantVideo = false,
-                        cachedAudio = if (song.canSwitchToAudioTrack) audioCacheManager.getCachedPlaybackResource(sourceSong) else null,
-                        allowCounterpartLookup =
-                            canSwapToAudioCounterpart(
-                                videoPlaybackEnabled = Settings.shared.musicVideoPlaybackEnabled,
-                                networkConnected = PlaybackNetworkStateStore.current.connected,
-                                remotePlaybackActive = AndroidDeviceConnect.manager.remote.isActive,
-                                guestPlaybackLocked = AndroidListenTogetherManager.isGuestPlaybackLocked,
-                            ),
-                        isCounterpartAllowed = { !BlockedContent.isBlocked(it) && !SoundProof.matches(it) },
-                        resolveMusicTrack = musicVideoResolver::resolveMusicTrack,
-                    )
-                selection.cachedAudio ?: fetchPlaybackResource(selection.song, false, true)
-            } ?: return null
-        val map = SmartDjSongMapper.map(resource, audioCacheManager) ?: return null
-        if (resource.videoId != song.id) SmartDj.Maps.put(song.id, map)
-        return map
+        val ready =
+            player.currentPlaybackResource.value?.takeIf { it.videoId == song.id }
+                ?: nextTrackPreloadResource?.takeIf { nextTrackPreloadToken?.queueSongId == song.id }
+        if (ready != null) return SmartDjSongMapper.map(ready, audioCacheManager)
+        val sourceSong = SongMetadataState.apply(song)
+        val selection =
+            resolveAndroidAudioTrackSelection(
+                sourceSong = sourceSong,
+                positionMs = 0L,
+                wantVideo = wantsVideo(song),
+                cachedAudio = if (song.canSwitchToAudioTrack) audioCacheManager.getCachedPlaybackResource(sourceSong) else null,
+                allowCounterpartLookup =
+                    canSwapToAudioCounterpart(
+                        videoPlaybackEnabled = Settings.shared.musicVideoPlaybackEnabled,
+                        networkConnected = PlaybackNetworkStateStore.current.connected,
+                        remotePlaybackActive = AndroidDeviceConnect.manager.remote.isActive,
+                        guestPlaybackLocked = AndroidListenTogetherManager.isGuestPlaybackLocked,
+                    ),
+                isCounterpartAllowed = { !BlockedContent.isBlocked(it) && !SoundProof.matches(it) },
+                resolveMusicTrack = musicVideoResolver::resolveMusicTrack,
+            )
+        smartDjAudioIds[song.id] = selection.song.id
+        SmartDj.Maps.recall(selection.song.id)?.let { return it }
+        val resource = selection.cachedAudio ?: fetchPlaybackResource(selection.song, false, true) ?: return null
+        return SmartDjSongMapper.map(resource, audioCacheManager)
     }
 
     private fun observeSmartDj(sleepTimer: SleepTimerController) {
@@ -1057,15 +1059,8 @@ internal class AndroidQueueTransitions(
         )
     }
 
-    /**
-     * The next song of a performance once the audio prepared for it is the audio that was analyzed. Another version of
-     * the song, such as its music video, has its beats elsewhere.
-     */
-    private fun preparedSmartDjSong(): SongItem? {
-        val next = nextQueuedSong()?.takeIf { it.id == nextTrackPreloadToken?.queueSongId } ?: return null
-        val prepared = SmartDj.Maps.get(nextTrackPreloadResource?.videoId) ?: return null
-        return next.takeIf { prepared.durationMs == SmartDj.Maps.get(it.id)?.durationMs }
-    }
+    /** The next song of a performance once its audio is prepared, which settles what plays. */
+    private fun preparedSmartDjSong(): SongItem? = nextQueuedSong()?.takeIf { it.id == nextTrackPreloadToken?.queueSongId }
 
     /** Adapts the entry level of a performance's plan to the loudness both songs really play at. */
     private fun withSmartDjLoudness(plan: SmartDjMixPlan): SmartDjMixPlan {
@@ -1918,13 +1913,16 @@ internal class AndroidQueueTransitions(
             player.songQueue.value
                 .getOrNull(player.currentMediaItemIndex.value + 1)
                 ?.id == nextSong.id &&
-            shouldRequestQueueVideo(
-                isVideoSong = nextSong.isVideoSong,
-                isVideoModeActive = Settings.shared.videoViewerVisible,
-                isLocal = nextSong.isLocal || nextSong.id.startsWith("local_"),
-                isPodcast = nextSong.isPodcast,
-                videoPlaybackEnabled = Settings.shared.musicVideoPlaybackEnabled,
-            ) == wantVideo
+            wantsVideo(nextSong) == wantVideo
+
+    private fun wantsVideo(song: SongItem): Boolean =
+        shouldRequestQueueVideo(
+            isVideoSong = song.isVideoSong,
+            isVideoModeActive = Settings.shared.videoViewerVisible,
+            isLocal = song.isLocal || song.id.startsWith("local_"),
+            isPodcast = song.isPodcast,
+            videoPlaybackEnabled = Settings.shared.musicVideoPlaybackEnabled,
+        )
 
     internal data class NextTrackPreloadAttempt(
         val currentPlaybackInstanceId: Long,

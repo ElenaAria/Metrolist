@@ -50,7 +50,7 @@ Mix style is chosen on the Smart DJ screen. On Android the player menu has it to
 
 While a session runs, Android maps the audible song and the prepared next one, and desktop maps the audible song and the next one, or three with **Let me choose**. Android decodes with `MediaExtractor` and `MediaCodec` (`SmartDjSongMapper`), desktop with the FFmpeg decoder that also plays the song (`SmartDjFileMapper`). `readWholeSong` hands over the audio: a downloaded or cached file as it is, the capture of a song that is playing after fetching the rest, or a fresh download that stays in `DirectPlaybackCache` so the song need not be loaded again to play. With the song cache turned off the download is deleted after the analysis. Songs over 20 minutes, podcasts and live streams are not mapped.
 
-The last 160 maps stay in memory. `SmartDjMapFiles` keeps up to 1000 more as small JSON files in the cache directory, so a song is analyzed only once; `SmartDjMapCodec.VERSION` discards them when the analysis changes.
+The last 160 maps stay in memory. `SmartDjMapFiles` keeps up to 1000 more as small JSON files in the cache directory, so a song is analyzed only once; `SmartDjMapCodec.VERSION` discards them when the analysis changes. A map belongs to the audio it was made from. On Android a music video can play the audio track of its song, which starts at another moment, so the map is stored and looked up by the ID of the audio that plays.
 
 When both songs are mapped, `SmartDjPlanner.bestTransition` replaces the time-based planning:
 

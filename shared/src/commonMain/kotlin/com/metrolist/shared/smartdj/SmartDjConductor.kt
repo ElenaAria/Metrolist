@@ -43,6 +43,9 @@ interface SmartDjBooth {
     /** True while the order of the queue must stay as it is. */
     val busy: Boolean
 
+    /** Id under which the audio of [song] is mapped. A music video can play the audio track of its song instead of its own. */
+    fun audioId(song: SongItem): String = song.id
+
     /** Puts [track] directly behind the playing song; false when the queue cannot be changed. */
     fun playNext(track: SmartDjTrack): Boolean
 
@@ -56,6 +59,7 @@ class SmartDjConductor(
 ) {
     private class Choice(
         val playing: SmartDjTrack,
+        val outgoing: SmartDjSongMap,
         val next: SmartDjTrack,
         val planned: SmartDjPick<SmartDjTrack>,
     ) {
@@ -68,7 +72,7 @@ class SmartDjConductor(
     private val ratings = mutableMapOf<Any, SmartDjPick<SmartDjTrack>>()
 
     // Songs no transition leads to any more. Time only takes transitions away, so they stay here until a jump back.
-    private val hopeless = mutableSetOf<Any>()
+    private val hopeless = mutableMapOf<Any, SmartDjSongMap>()
     private val passedOver = mutableMapOf<Any, Int>()
     private val artists = ArrayDeque<String>()
     private var mixes = 0
@@ -82,6 +86,7 @@ class SmartDjConductor(
     private var knownNext: Any? = null
     private var pinned: Any? = null
     private var ratedFor: Pair<SmartDjTransitionStyle?, SmartDjPlanOptions>? = null
+    private var ratedFrom: SmartDjSongMap? = null
     private var ratedAtTick = 0L
     private var tick = 0L
     private var sessionSeed = 0
@@ -135,12 +140,14 @@ class SmartDjConductor(
         knownNext = null
         pinned = null
         ratedFor = null
+        ratedFrom = null
         progress = 0 to 0
         sessionSeed = random.nextInt()
     }
 
     /** The plan for the mix from the playing song into [next], or null while it is not decided. */
-    fun plan(next: SongItem?): SmartDjMixPlan? = choice?.takeIf { it.next.song.id == next?.id && it.playing.key == playing?.key }?.plan
+    fun plan(next: SongItem?): SmartDjMixPlan? =
+        choice?.takeIf { it.next.song.id == next?.id && it.playing.key == playing?.key && fitsAudio(it) }?.plan
 
     /** A mix into [next] that starts within the next bars after [fromMs], for a user who wants it now. */
     fun planNow(
@@ -148,7 +155,7 @@ class SmartDjConductor(
         fromMs: Long,
     ): SmartDjMixPlan? {
         val stage = stage(fromMs) ?: return null
-        val map = SmartDj.Maps.get(next.id) ?: return null
+        val map = mapOf(next) ?: return null
         return SmartDjPerformance.plan(stage, map, set(), SmartDj.planOptions(), style = SmartDj.nextStyle.value, soon = true)?.plan
     }
 
@@ -161,10 +168,10 @@ class SmartDjConductor(
     private suspend fun analyzeAhead() {
         while (true) {
             // Maps of earlier sessions cost nothing, so they may come from anywhere in the queue.
-            for (track in booth.lineUp(REACH)) if (recalled.add(track.song.id)) SmartDj.Maps.recall(track.song.id)
+            for (track in booth.lineUp(REACH)) booth.audioId(track.song).let { if (recalled.add(it)) SmartDj.Maps.recall(it) }
             val ahead = booth.lineUp(booth.lookAhead)
             val place =
-                ahead.indexOfFirst { it.song.id !in mapping && canStillMap(it.song.id) }
+                ahead.indexOfFirst { it.song.id !in mapping && canStillMap(it.song) }
             if (place < 0) {
                 delay(TICK_MS.milliseconds)
                 continue
@@ -186,7 +193,13 @@ class SmartDjConductor(
         }
     }
 
-    private fun canStillMap(videoId: String): Boolean = SmartDj.Maps.get(videoId) == null && (attempts[videoId] ?: 0) < MAX_ATTEMPTS
+    private fun mapOf(song: SongItem): SmartDjSongMap? = SmartDj.Maps.get(booth.audioId(song))
+
+    private fun canStillMap(song: SongItem): Boolean = mapOf(song) == null && (attempts[song.id] ?: 0) < MAX_ATTEMPTS
+
+    /** Whether both songs of [choice] still play the audio it was planned for. */
+    private fun fitsAudio(choice: Choice): Boolean =
+        choice.outgoing === playing?.let { mapOf(it.song) } && choice.planned.candidate.map === mapOf(choice.next.song)
 
     private fun begin(track: SmartDjTrack) {
         // Every song that lost against this one gets a better chance next time.
@@ -220,12 +233,12 @@ class SmartDjConductor(
     private suspend fun direct() {
         val lineUp = booth.lineUp(REACH)
         val current = lineUp.firstOrNull() ?: return
-        if (current.key != playing?.key) begin(current)
+        if (current.key != playing?.key) begin(current) else playing = current
         val positionMs = booth.positionMs
         follow(positionMs)
         val upcoming = lineUp.drop(1)
-        val analyzed = upcoming.take(booth.lookAhead).count { SmartDj.Maps.get(it.song.id) != null }
-        val waiting = upcoming.take(booth.lookAhead).count { canStillMap(it.song.id) }
+        val analyzed = upcoming.take(booth.lookAhead).count { mapOf(it.song) != null }
+        val waiting = upcoming.take(booth.lookAhead).count { canStillMap(it.song) }
         progress = analyzed to analyzed + waiting
         val next = upcoming.firstOrNull()
         if (next == null) {
@@ -239,8 +252,9 @@ class SmartDjConductor(
 
         val style = SmartDj.nextStyle.value
         val options = SmartDj.planOptions()
-        val held = choice?.takeIf { it.next.key == next.key }
-        val fresh = ratedFor == style to options
+        val stage = stage(positionMs + LEAD_MS)
+        val held = choice?.takeIf { it.next.key == next.key && fitsAudio(it) }
+        val fresh = ratedFor == style to options && ratedFrom === stage?.map
         // Shortly before its mix a song is being prepared, so the choice is final unless its moment has passed.
         if (held != null && fresh && held.plan.mixOutMs - positionMs in MISSED_MS..FINAL_MS) return
         if (!fresh) {
@@ -248,46 +262,50 @@ class SmartDjConductor(
             hopeless.clear()
         }
         ratedFor = style to options
+        ratedFrom = stage?.map
+        if (stage == null) {
+            choice = null
+            return
+        }
 
-        val stage = stage(positionMs + LEAD_MS) ?: return
         val set = set()
         // A song does not follow itself, unless that is what somebody wants.
         val candidates = if (pinned == next.key) listOf(next) else upcoming.filter { it.song.id != current.song.id }
         val outdated =
-            candidates.withIndex().filter { (_, track) ->
-                track.key !in hopeless && SmartDj.Maps.get(track.song.id) != null &&
-                    (ratings[track.key]?.let { it.planned.plan.mixOutMs < stage.fromMs } ?: true)
+            candidates.mapIndexedNotNull { place, track ->
+                val map = mapOf(track.song)
+                val rating = ratings[track.key]?.takeIf { it.candidate.map === map && it.planned.plan.mixOutMs >= stage.fromMs }
+                if (map == null || rating != null || hopeless[track.key] === map) return@mapIndexedNotNull null
+                SmartDjCandidate(track, map, track.artist, place, passedOver[track.key] ?: 0)
             }
         if (outdated.isNotEmpty()) {
             val rated =
                 withContext(Dispatchers.Default) {
-                    outdated.map { (place, track) ->
-                        val map = SmartDj.Maps.get(track.song.id)
-                        track to
-                            map?.let {
-                                val candidate =
-                                    SmartDjCandidate(track, it, track.artist, place, passedOver[track.key] ?: 0)
-                                // The same pair of songs always meets the same luck, so a plan does not change while it is watched.
-                                val luck = (sessionSeed * 31 + current.song.id.hashCode()) * 31 + track.song.id.hashCode()
-                                SmartDjPerformance.rate(stage, candidate, set, options, style, luck)
-                            }
+                    outdated.map { candidate ->
+                        // The same pair of songs always meets the same luck, so a plan does not change while it is watched.
+                        val luck =
+                            (sessionSeed * 31 + current.song.id.hashCode()) * 31 +
+                                candidate.item.song.id
+                                    .hashCode()
+                        candidate to SmartDjPerformance.rate(stage, candidate, set, options, style, luck)
                     }
                 }
             // The queue may have moved on during the calculation.
             if (playing?.key != current.key || booth.lineUp(1).firstOrNull()?.key != current.key) return
-            for ((track, pick) in rated) {
+            for ((candidate, pick) in rated) {
+                val key = candidate.item.key
                 if (pick == null) {
-                    ratings -= track.key
-                    hopeless += track.key
+                    ratings -= key
+                    hopeless[key] = candidate.map
                 } else {
-                    ratings[track.key] = pick
+                    ratings[key] = pick
                 }
             }
             ratedAtTick = tick
         }
         val best =
             candidates
-                .mapNotNull { ratings[it.key] }
+                .mapNotNull { track -> ratings[track.key]?.takeIf { it.candidate.map === mapOf(track.song) } }
                 .maxByOrNull { it.score + if (it.candidate.item.key == next.key) HOLD else 0.0 }
         if (best == null) {
             choice = null
@@ -299,7 +317,7 @@ class SmartDjConductor(
             val calm = tick - ratedAtTick >= CALM_TICKS || progress.first == progress.second
             val due = best.planned.plan.mixOutMs - positionMs <= FINAL_MS + LEAD_MS
             if (!calm && !due) {
-                choice = ratings[next.key]?.let { Choice(current, next, it) }
+                choice = ratings[next.key]?.let { Choice(current, stage.map, next, it) }
                 return
             }
             if (!booth.playNext(winner)) {
@@ -308,13 +326,13 @@ class SmartDjConductor(
             }
             knownNext = winner.key
         }
-        choice = Choice(current, winner, best)
+        choice = Choice(current, stage.map, winner, best)
     }
 
     private fun set(): SmartDjSet = SmartDjSet(mixes = mixes, styles = SmartDj.recentStyles, artists = artists.toList())
 
     private fun stage(fromMs: Long): SmartDjStage? {
-        val map = SmartDj.Maps.get(playing?.song?.id) ?: return null
+        val map = playing?.let { mapOf(it.song) } ?: return null
         return SmartDjStage(map, fromMs = fromMs, heardFromMs = heardFromMs, tempo = booth.tempo, nowMs = booth.positionMs)
     }
 
