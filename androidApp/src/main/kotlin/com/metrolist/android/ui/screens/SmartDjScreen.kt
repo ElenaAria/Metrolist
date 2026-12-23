@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -473,6 +474,10 @@ private fun SmartDjLivePanel() {
     val live by SmartDj.live.collectAsState()
     val nextStyle by SmartDj.nextStyle.collectAsState()
     var dragging by remember { mutableStateOf<Float?>(null) }
+    // Leaving the screen mid-drag never reports the end of the drag, and a held crossfader blocks automatic mixes.
+    DisposableEffect(Unit) {
+        onDispose { if (dragging != null) SmartDj.releaseCrossfader() }
+    }
     var filter by remember { mutableStateOf(SmartDj.userFilter) }
     val mixing = (live.style != null && live.crossfader > 0f) || live.manualCrossfader
     Surface(

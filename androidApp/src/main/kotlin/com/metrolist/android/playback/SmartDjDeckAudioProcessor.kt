@@ -11,9 +11,32 @@ import com.metrolist.shared.smartdj.SmartDjDeckControl
 import com.metrolist.shared.smartdj.SmartDjDeckEffects
 import com.metrolist.shared.smartdj.SmartDjDeckRole
 import com.metrolist.shared.smartdj.SmartDjTrackProfile
-import com.metrolist.shared.smartdj.SmartDjTransitionStyle
+import com.metrolist.shared.smartdj.SmartDjTransition
 import com.metrolist.shared.smartdj.smartDjSoftClip
 import java.nio.ByteBuffer
+import kotlin.math.abs
+
+/**
+ * What a deck does in a transition: [progress] as heard at [positionMs] of the deck's own song, rising by 1 over
+ * [spanMs] of it, or held while [spanMs] is null. A deck renders up to 750 ms ahead of what is heard, so it works out
+ * the progress of each block from the block's place in the song.
+ */
+internal class SmartDjDeckTransition(
+    val transition: SmartDjTransition,
+    val role: SmartDjDeckRole,
+    private val progress: Float,
+    private val positionMs: Long,
+    private val spanMs: Float?,
+) {
+    fun progressAt(songMs: Double): Float {
+        if (spanMs == null || spanMs <= 0f) return progress
+        return progress + ((songMs - positionMs).coerceIn(0.0, MAX_RENDER_LEAD_MS) / spanMs).toFloat()
+    }
+
+    private companion object {
+        const val MAX_RENDER_LEAD_MS = 4_000.0
+    }
+}
 
 /**
  * One Smart DJ deck in a player's PCM chain. While a Smart DJ session runs it analyzes the media-time
@@ -29,51 +52,18 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
     private var pendingInput = AudioProcessor.EMPTY_BUFFER
     private var pendingOutput = AudioProcessor.EMPTY_BUFFER
 
-    @Volatile var role = SmartDjDeckRole.SOLO
+    /** The running transition, or null while this deck plays alone. */
+    @Volatile internal var transition: SmartDjDeckTransition? = null
 
-    @Volatile var progress = 0f
-
-    @Volatile var bassSwap = false
-
-    @Volatile var echoOut = false
-
-    @Volatile var style = SmartDjTransitionStyle.BLEND
-
-    @Volatile var threeBand = false
-
-    @Volatile var earlyBassSwap = false
-
-    @Volatile var loopMs = 0L
-
-    @Volatile private var flushPositionUs = 0L
+    private var flushPositionUs = 0L
+    private var framesSinceFlush = 0L
+    private var streamSampleRate = 0
 
     /** The latest analysis, or null while this deck has not heard audio in a Smart DJ session. */
     val profile: SmartDjTrackProfile? get() = analyzer?.profile?.takeIf { it.heardMs > 0L }
 
-    fun setTransition(
-        role: SmartDjDeckRole,
-        progress: Float,
-        bassSwap: Boolean,
-        echoOut: Boolean,
-        style: SmartDjTransitionStyle = SmartDjTransitionStyle.BLEND,
-        threeBand: Boolean = false,
-        earlyBassSwap: Boolean = false,
-        loopMs: Long = 0L,
-    ) {
-        this.threeBand = threeBand
-        this.earlyBassSwap = earlyBassSwap
-        this.loopMs = loopMs
-        this.style = style
-        this.bassSwap = bassSwap
-        this.echoOut = echoOut
-        this.progress = progress.coerceIn(0f, 1f)
-        this.role = role
-    }
-
     fun release() {
-        role = SmartDjDeckRole.SOLO
-        progress = 0f
-        loopMs = 0L
+        transition = null
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -84,6 +74,7 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
                 inputAudioFormat.channelCount,
             ).also { it.reset(flushPositionUs, keepTrackState = false) }
         effects = SmartDjDeckEffects(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+        streamSampleRate = 0
         return inputAudioFormat
     }
 
@@ -97,23 +88,9 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         val size = inputBuffer.remaining()
         if (size == 0) return
         val chain = effects
-        val control =
-            if (SmartDj.isActive || role != SmartDjDeckRole.SOLO) {
-                SmartDjDeckControl(
-                    role = role,
-                    progress = progress,
-                    style = style,
-                    bassSwap = bassSwap,
-                    echoOut = echoOut,
-                    userFilter = SmartDj.userFilter,
-                    userEcho = SmartDj.userEcho,
-                    threeBand = threeBand,
-                    earlyBassSwap = earlyBassSwap,
-                    loopMs = loopMs,
-                )
-            } else {
-                SmartDjDeckControl.Idle
-            }
+        val count = size / 2
+        val control = deckControl()
+        framesSinceFlush += count / inputAudioFormat.channelCount
         val shaping = chain != null && (control.engaged || !chain.isIdle)
         val analyzing = SmartDj.isActive && analyzer != null
         if (!shaping && !analyzing) {
@@ -121,7 +98,6 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
             pendingOutput = inputBuffer.duplicate().order(inputBuffer.order())
             return
         }
-        val count = size / 2
         if (samples.size < count) samples = ShortArray(count)
         inputBuffer.asShortBuffer().get(samples, 0, count)
         if (analyzing) {
@@ -151,6 +127,34 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         output.flip()
     }
 
+    private fun positionUs(): Long =
+        flushPositionUs + if (streamSampleRate > 0) framesSinceFlush * C.MICROS_PER_SECOND / streamSampleRate else 0L
+
+    private fun deckControl(): SmartDjDeckControl {
+        val current = transition
+        val progress = current?.progressAt(positionUs() / 1_000.0) ?: 0f
+        // The outgoing song stays untouched until its fade starts; the incoming one is prepared while it is muted.
+        if (current == null || (current.role == SmartDjDeckRole.OUTGOING && progress < 0f)) {
+            if (!SmartDj.isActive) return SmartDjDeckControl.Idle
+            return SmartDjDeckControl(userFilter = SmartDj.userFilter, userEcho = SmartDj.userEcho)
+        }
+        val plan = current.transition
+        val outgoing = current.role == SmartDjDeckRole.OUTGOING
+        return SmartDjDeckControl(
+            role = current.role,
+            progress = progress.coerceIn(0f, 1f),
+            style = plan.style,
+            bassSwap = plan.bassSwap,
+            echoOut = plan.echoOut && outgoing,
+            userFilter = SmartDj.userFilter,
+            userEcho = SmartDj.userEcho,
+            threeBand = plan.threeBand,
+            earlyBassSwap = plan.earlyBassSwap,
+            loopMs = if (outgoing) plan.loopMs else 0L,
+            echoDelayMs = plan.echoDelayMs,
+        )
+    }
+
     override fun getOutput(): ByteBuffer {
         if (pendingInput !== AudioProcessor.EMPTY_BUFFER) {
             super.getOutput()
@@ -172,8 +176,13 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         pendingInput = AudioProcessor.EMPTY_BUFFER
         pendingOutput = AudioProcessor.EMPTY_BUFFER
-        flushPositionUs = streamMetadata.positionOffsetUs.coerceAtLeast(0L)
-        // A flush is a seek or a new song; the media timeline restarts, so learned beats no longer line up.
+        val nextPositionUs = streamMetadata.positionOffsetUs.coerceAtLeast(0L)
+        // Media3 also flushes the chain for every tempo change, where the song simply goes on. Only a seek or a new
+        // song moves the timeline; resetting on a tempo change would drop the running effects and the learned beats.
+        if (streamSampleRate > 0 && framesSinceFlush > 0L && abs(nextPositionUs - positionUs()) <= CONTINUOUS_FLUSH_US) return
+        flushPositionUs = nextPositionUs
+        framesSinceFlush = 0L
+        streamSampleRate = inputAudioFormat.sampleRate.coerceAtLeast(0)
         analyzer?.reset(flushPositionUs, keepTrackState = false)
         effects?.reset()
     }
@@ -183,7 +192,12 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         pendingOutput = AudioProcessor.EMPTY_BUFFER
         analyzer = null
         effects = null
-        role = SmartDjDeckRole.SOLO
-        progress = 0f
+        transition = null
+        streamSampleRate = 0
+        framesSinceFlush = 0L
+    }
+
+    private companion object {
+        const val CONTINUOUS_FLUSH_US = 40_000L
     }
 }

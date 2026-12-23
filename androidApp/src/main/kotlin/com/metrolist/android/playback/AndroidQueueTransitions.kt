@@ -12,6 +12,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.model.canSwitchToAudioTrack
 import com.metrolist.shared.model.isPodcast
 import com.metrolist.shared.model.isVideoSong
+import com.metrolist.shared.playback.PLAYBACK_CROSSFADE_SKIP_MS
 import com.metrolist.shared.playback.PLAYBACK_FORWARD_PRE_CACHE_COUNT
 import com.metrolist.shared.playback.PLAYBACK_PRE_CACHE_DELAY_MS
 import com.metrolist.shared.playback.PlaybackCrossfadeController
@@ -21,19 +22,19 @@ import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.playback.playbackCrossfadeDurationMs
 import com.metrolist.shared.playback.playbackCrossfadeGains
 import com.metrolist.shared.playback.playbackCrossfadeProgress
+import com.metrolist.shared.playback.playbackNormalizationGain
 import com.metrolist.shared.playback.songsShareAlbum
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjCommand
-import com.metrolist.shared.smartdj.SmartDjCurves
 import com.metrolist.shared.smartdj.SmartDjDeckLive
-import com.metrolist.shared.smartdj.SmartDjDeckRole
 import com.metrolist.shared.smartdj.SmartDjGenre
 import com.metrolist.shared.smartdj.SmartDjLive
 import com.metrolist.shared.smartdj.SmartDjMixMode
 import com.metrolist.shared.smartdj.SmartDjMixPlan
 import com.metrolist.shared.smartdj.SmartDjPlanner
+import com.metrolist.shared.smartdj.SmartDjSongMap
 import com.metrolist.shared.smartdj.SmartDjTrackProfile
 import com.metrolist.shared.smartdj.SmartDjTransition
 import com.metrolist.shared.smartdj.SmartDjTransitionStyle
@@ -57,6 +58,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.log10
 import kotlin.random.Random
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -75,7 +79,7 @@ internal class AndroidQueueTransitions(
         private const val TAG = "MusicService"
         private const val NEXT_RENDER_WAIT_TIMEOUT_MS = 5_000L
         private const val SMART_DJ_MAX_ANALYSIS_LEAD_MS = 4_000.0
-        private const val SMART_DJ_TEMPO_STEP_MS = 500L
+        private const val SMART_DJ_TEMPO_STEP = 0.0025
         private const val SMART_DJ_LIVE_MATCH_CONFIDENCE = 0.5f
         private const val SLEEP_ORDER_WINDOW = 50
         private const val SLEEP_TEMPO_WEIGHT = 0.1f
@@ -85,9 +89,17 @@ internal class AndroidQueueTransitions(
         private const val SMART_DJ_IDLE_INTERVAL_MS = 500L
         private const val SMART_DJ_CROSSFADER_START = 0.03f
         private const val SMART_DJ_CROSSFADER_END = 0.995f
-        private const val SMART_DJ_MAPPED_PREROLL_MS = 1_000L
+        private const val SMART_DJ_MAPPED_PREROLL_MS = 2_500L
+        private const val SMART_DJ_MANUAL_PREROLL_MS = 1_000L
+
+        // A seeked player needs about this long until it is heard; the muted correction takes care of the rest.
+        private const val SMART_DJ_START_ALLOWANCE_MS = 250L
+        private const val SMART_DJ_SETTLE_MS = 250L
+        private const val SMART_DJ_LATE_MS = 500L
+        private const val SMART_DJ_MIN_FADE_MS = 300L
+        private const val SMART_DJ_EOF_FADE_MS = 400L
         private const val SMART_DJ_LOUDNESS_RESTORE_MS = 10_000L
-        private const val SMART_DJ_LOUDNESS_STEPS = 10
+        private const val SMART_DJ_LOUDNESS_STEPS = 40
         private const val SMART_DJ_ORDER_WINDOW = 6
         private const val SMART_DJ_LEARN_STEP = 0.15f
         private const val SMART_DJ_LEARN_EARLY_MS = 5_000L
@@ -181,6 +193,8 @@ internal class AndroidQueueTransitions(
             ) { position, duration, isPlaying ->
                 Triple(position, duration, isPlaying)
             }.collect { (position, duration, isPlaying) ->
+                // A Smart DJ session starts its transitions from its own clock; this flow updates only every 5 s in the background.
+                if (SmartDj.isActive) return@collect
                 val songs = player.songQueue.value
                 val next =
                     nextQueuedIndex(
@@ -191,10 +205,6 @@ internal class AndroidQueueTransitions(
                     )?.let(songs::getOrNull)
                         ?: return@collect
                 val current = player.currentSong.value
-                if (SmartDj.isActive) {
-                    maybeStartSmartDjTransition(position, duration, isPlaying, sleepTimer)
-                    return@collect
-                }
                 val isGapless =
                     SmartDj.effectiveCrossfadeGapless() && songsShareAlbum(current, next)
                 val crossfadeDurationMs =
@@ -749,6 +759,11 @@ internal class AndroidQueueTransitions(
     // Crossfader position the user holds, or null while Smart DJ drives the fade.
     @Volatile private var smartDjManualPosition: Float? = null
 
+    // The incoming song plays muted ahead of its fade; a skip in that time starts the fade at once.
+    private var smartDjMuted = false
+    private var smartDjSkipMuted = false
+    private var smartDjFadeStartMs: Long? = null
+
     private var smartDjPlanCache: Pair<String, SmartDjMixPlan>? = null
 
     private fun observeSmartDj(sleepTimer: SleepTimerController) {
@@ -762,6 +777,9 @@ internal class AndroidQueueTransitions(
         // A skip soon after a Smart DJ mix counts against that mix's style.
         scope.launch {
             player.playbackInstanceId.collect { instance ->
+                // Tempo and loudness left over from a mix belong to that song; a skip must not carry them to the next one.
+                val leftover = smartDjDeckTempo != 1.0 || smartDjLoudnessJob != null
+                if (leftover && !isCrossfading && instance != smartDjLastSwap?.first) resetSmartDjDeck()
                 val (swapInstance, swapAt) = smartDjLastSwap ?: return@collect
                 if (instance == swapInstance || !SmartDj.isActive) return@collect
                 if (SystemClock.elapsedRealtime() - swapAt < SMART_DJ_QUICK_SKIP_MS && !isCrossfading) penalizeSmartDjStyle()
@@ -815,9 +833,12 @@ internal class AndroidQueueTransitions(
         scope.launch {
             while (isActive) {
                 if (SmartDj.isActive) {
+                    maybeStartSmartDjTransition(sleepTimer)
                     SmartDj.publishLive(smartDjLive())
                     delay(SMART_DJ_LIVE_INTERVAL_MS.milliseconds)
                 } else {
+                    // The release of a held crossfader is not delivered once the session has stopped.
+                    smartDjManualPosition = null
                     if (SmartDj.live.value != SmartDjLive()) SmartDj.publishLive(SmartDjLive())
                     delay(SMART_DJ_IDLE_INTERVAL_MS.milliseconds)
                 }
@@ -895,7 +916,9 @@ internal class AndroidQueueTransitions(
         val remainingMs = durationMs - positionMs
         val mappedPlan = if (isCrossfading) null else mappedSmartDjPlan()
         val nextMixInMs =
-            if (isCrossfading || durationMs <= 0L || nextSong == null) {
+            if (isCrossfading) {
+                smartDjFadeStartMs?.let { (it - positionMs).coerceAtLeast(0L) }
+            } else if (durationMs <= 0L || nextSong == null) {
                 null
             } else if (mappedPlan != null) {
                 (mappedPlan.mixOutMs - positionMs).coerceAtLeast(0L)
@@ -949,7 +972,11 @@ internal class AndroidQueueTransitions(
         val incoming = SmartDj.Maps.get(nextId) ?: return null
         val override = SmartDj.nextStyle.value
         val options = SmartDj.planOptions()
-        val key = "${player.currentPlaybackInstanceId}:$nextId:${override?.name}:${SmartDj.mixMode.name}:${options.hashCode()}"
+        val outgoingGainDb = normalizationGainDb(player.currentPlaybackResource.value)
+        val incomingGainDb = normalizationGainDb(nextTrackPreloadResource)
+        val key =
+            "${player.currentPlaybackInstanceId}:$nextId:${override?.name}:${SmartDj.mixMode.name}:${options.hashCode()}:" +
+                "$outgoingGainDb:$incomingGainDb"
         smartDjPlanCache?.takeIf { it.first == key }?.let { return it.second }
         val plan =
             SmartDjPlanner.bestTransition(
@@ -960,38 +987,55 @@ internal class AndroidQueueTransitions(
                 recent = SmartDj.recentStyles,
                 roll = Random.nextDouble(),
                 options = options,
+                outgoingGainDb = outgoingGainDb,
+                incomingGainDb = incomingGainDb,
             )
         smartDjPlanCache = key to plan
         return plan
     }
 
-    private fun SmartDjMixPlan.toTransition(manual: Boolean): SmartDjTransition =
+    private fun normalizationGainDb(resource: PlaybackResource?): Float =
+        20f *
+            log10(
+                playbackNormalizationGain(
+                    loudnessDb = resource?.loudnessDb,
+                    enabled = Settings.shared.audioNormalization,
+                    level = Settings.shared.loudnessLevel,
+                    perceptualLoudnessDb = resource?.perceptualLoudnessDb,
+                ),
+            )
+
+    private fun SmartDjMixPlan.toTransition(
+        manual: Boolean,
+        onTime: Boolean,
+    ): SmartDjTransition =
         SmartDjTransition(
             fadeMs = fadeMs,
-            prerollMs = SMART_DJ_MAPPED_PREROLL_MS,
+            prerollMs = if (manual) SMART_DJ_MANUAL_PREROLL_MS else SMART_DJ_MAPPED_PREROLL_MS,
             bassSwap = bassSwap,
             echoOut = echoOut,
             genre = genre,
             incomingGain = incomingGain,
-            loopMs = loopMs,
+            // The loop is a build-up only at its planned place in the song.
+            loopMs = if (onTime) loopMs else 0L,
             threeBand = threeBand,
             earlyBassSwap = earlyBassSwap,
             beatmatch = false,
             style = style,
             manual = manual,
-            // The muted preroll plays the second before the cue, so the cue is heard when the fade starts.
-            cueInMs = (cueInMs - (SMART_DJ_MAPPED_PREROLL_MS * (tempo ?: 1.0)).toLong()).coerceAtLeast(0L),
+            cueInMs = cueInMs,
+            echoDelayMs = echoDelayMs,
             plannedTempo = tempo,
             plannedIncomingBpm = matchedIncomingBpm,
         )
 
-    private fun maybeStartSmartDjTransition(
-        positionMs: Long,
-        durationMs: Long,
-        isPlaying: Boolean,
-        sleepTimer: SleepTimerController,
-    ) {
-        if (!isPlaying || isCrossfading || durationMs <= 0L || positionMs <= 500L) return
+    /** Song time of the audible deck that passes in [ms] of real time. */
+    private fun smartDjSongTime(ms: Long): Long = (ms * player.playbackSpeed.value * smartDjDeckTempo).toLong()
+
+    private fun maybeStartSmartDjTransition(sleepTimer: SleepTimerController) {
+        val positionMs = player.getRealtimePositionMs()
+        val durationMs = player.duration.value
+        if (!player.isPlaying.value || isCrossfading || durationMs <= 0L || positionMs <= 500L) return
         if (queue.repeatMode.value == Player.REPEAT_MODE_ONE || sleepTimer.isStopAfterCurrentSong) return
         if (nextTrackPreloadToken == null) return
         // The user holds the crossfader: wait for them instead of starting an automatic mix.
@@ -999,8 +1043,21 @@ internal class AndroidQueueTransitions(
         val remainingMs = durationMs - positionMs
         val plan = mappedSmartDjPlan()
         if (plan != null) {
-            val lead = (SMART_DJ_MAPPED_PREROLL_MS * player.playbackSpeed.value).toLong()
-            if (positionMs >= plan.mixOutMs - lead) startSmartDjTransition(plan.toTransition(manual = false))
+            val reachableMs = positionMs + smartDjSongTime(SMART_DJ_MAPPED_PREROLL_MS + SMART_DJ_START_ALLOWANCE_MS)
+            if (reachableMs < plan.mixOutMs) return
+            if (reachableMs - plan.mixOutMs <= SMART_DJ_LATE_MS) {
+                startSmartDjTransition(plan.toTransition(manual = false, onTime = true), plan.mixOutMs)
+                return
+            }
+            // A seek or a late analysis passed the planned moment: mix as late as the song allows, not at once.
+            val latestMs =
+                player.currentPlaybackResource.value
+                    ?.videoId
+                    ?.let(SmartDj.Maps::get)
+                    ?.snap(plan.latestOutMs, 1, SmartDjSongMap.SnapMode.FLOOR) ?: plan.latestOutMs
+            if (reachableMs < latestMs) return
+            val fadeStartMs = latestMs.takeIf { reachableMs - it <= SMART_DJ_LATE_MS }
+            startSmartDjTransition(plan.toTransition(manual = false, onTime = false), fadeStartMs)
             return
         }
         if (remainingMs > SMART_DJ_PLANNING_WINDOW_MS) return
@@ -1025,24 +1082,30 @@ internal class AndroidQueueTransitions(
             mappedSmartDjPlan()?.let { plan ->
                 val earlierBy = plan.mixOutMs - player.getRealtimePositionMs()
                 if (earlierBy > SMART_DJ_LEARN_EARLY_MS) SmartDj.Learning.update { it.earlierMix(earlierBy) }
-                startSmartDjTransition(plan.toTransition(manual = true))
+                startSmartDjTransition(plan.toTransition(manual = true, onTime = false))
                 return
             }
         }
         val style = if (crossfader) SmartDjTransitionStyle.BLEND else nextSmartDjStyle()
         // The crossfader starts mixing at once; there is no time for a muted preroll.
         val mode = if (crossfader) SmartDjMixMode.SMART else SmartDj.mixMode
-        val transition = SmartDjPlanner.manual(mode, style, remainingMs, player.currentSmartDjDeck?.profile) ?: return
+        val transition =
+            SmartDjPlanner.manual(mode, style, remainingMs, player.currentSmartDjDeck?.profile, immediate = crossfader) ?: return
         startSmartDjTransition(transition)
     }
 
     /**
-     * Runs one Smart DJ transition on the preloaded next player: an optional muted preroll that lets the
-     * incoming deck learn its beat grid, tempo matching and phase alignment in beatmatch mode, then the
-     * fade in the transition's style. The user can take over the crossfader at any time. Aborts and
-     * promotion follow the ordinary crossfade.
+     * Runs one Smart DJ transition on the preloaded next player: the incoming song starts muted ahead of the
+     * fade, is brought onto its cue, matches tempo and beat in beatmatch mode, and then the fade runs in the
+     * transition's style. The user can take over the crossfader at any time. Aborts and promotion follow the
+     * ordinary crossfade.
+     *
+     * @param plannedFadeStartMs position of the outgoing song where the fade starts, or null for the next beat
      */
-    private fun startSmartDjTransition(transition: SmartDjTransition) {
+    private fun startSmartDjTransition(
+        transition: SmartDjTransition,
+        plannedFadeStartMs: Long? = null,
+    ) {
         if (AndroidDeviceConnect.manager.remote.isActive || AndroidListenTogetherManager.isGuestPlaybackLocked) return
         val token = nextTrackPreloadToken ?: return
         val resource = nextTrackPreloadResource ?: return
@@ -1070,6 +1133,8 @@ internal class AndroidQueueTransitions(
         // The outgoing deck keeps the tempo it plays at, so starting a mix never jumps its speed.
         val outgoingTempo = smartDjDeckTempo
         smartDjIncomingTempo = 1.0
+        smartDjMuted = false
+        smartDjSkipMuted = false
         isCrossfading = true
         crossfadeFramesActive = false
         crossfadeSkip = null
@@ -1080,9 +1145,12 @@ internal class AndroidQueueTransitions(
                 fun abort(advanceAfterAbort: Boolean) {
                     player.currentSmartDjDeck?.release()
                     player.nextSmartDjDeck?.release()
-                    player.setSmartDjTempo(outgoingTempo.toFloat(), 1f)
                     smartDjIncomingTempo = 1.0
-                    player.setCrossfadeVolumes(100f, 0f)
+                    smartDjMuted = false
+                    smartDjFadeStartMs = null
+                    // Another song may have taken over meanwhile; the outgoing song's tempo is not its own.
+                    val sameSong = expectedInstanceId == player.currentPlaybackInstanceId
+                    if (sameSong) player.setSmartDjTempo(outgoingTempo.toFloat(), 1f) else resetSmartDjDeck()
                     crossfadeFramesActive = false
                     crossfadeController.cancel()
                     crossfadeCompletionGuard.clear()
@@ -1092,7 +1160,7 @@ internal class AndroidQueueTransitions(
                     smartDjTransitionStyle = null
                     smartDjCrossfader = 0f
                     SmartDj.reportTransition(active = false)
-                    if (outgoingTempo != 1.0) releaseSmartDjTempo(outgoingTempo)
+                    if (sameSong && outgoingTempo != 1.0) releaseSmartDjTempo(outgoingTempo)
                     if (advanceAfterAbort) scope.launch { onAdvance() }
                 }
 
@@ -1101,17 +1169,82 @@ internal class AndroidQueueTransitions(
                         isPreloadedPlaybackModeCurrent() && player.isPreloadedPlaybackActive(token) &&
                         expectedInstanceId == player.currentPlaybackInstanceId
 
-                player.setCrossfadeVolumes(100f, 0f)
-                transition.cueInMs?.let(player::seekNextPlayback)
-                transition.plannedTempo?.let { player.setSmartDjTempo(outgoingTempo.toFloat(), (it * outgoingTempo).toFloat()) }
+                val outgoingRate = player.playbackSpeed.value * outgoingTempo
+                val plannedTempo = (transition.plannedTempo ?: 1.0) * if (transition.plannedTempo != null) outgoingTempo else 1.0
+                val incomingRate = player.playbackSpeed.value * plannedTempo
+                // Live beatmatching listens to the start of the incoming song during its preroll, so it has no fixed cue.
+                val cueMs =
+                    transition.cueInMs
+                        ?: if (transition.beatmatch) null else SmartDj.Maps.get(resource.videoId)?.firstAudioMs ?: 0L
+                // A song that enters near its start cannot roll ahead of the cue; it starts later instead of losing its first beats.
+                val mutedLeadMs =
+                    if (cueMs == null) transition.prerollMs else minOf(transition.prerollMs, (cueMs / incomingRate).toLong())
+                val immediate = transition.prerollMs == 0L
+                val durationMs = player.duration.value
+                var fadeStartMs =
+                    plannedFadeStartMs ?: smartDjFadeStart(
+                        player.getRealtimePositionMs() +
+                            if (immediate) 0L else ((transition.prerollMs + SMART_DJ_START_ALLOWANCE_MS) * outgoingRate).toLong(),
+                        transition,
+                        immediate,
+                    )
+
+                fun fadeSpan(): Float =
+                    minOf(transition.fadeMs, durationMs - fadeStartMs)
+                        .coerceAtLeast(SMART_DJ_MIN_FADE_MS)
+                        .toFloat()
+
+                fun progressNow(): Float = (player.getRealtimePositionMs() - fadeStartMs) / fadeSpan()
+
+                player.setSmartDjTempo(outgoingTempo.toFloat(), plannedTempo.toFloat())
+                smartDjIncomingTempo = plannedTempo
+                if (cueMs != null) {
+                    val from = (cueMs - mutedLeadMs * incomingRate).toLong().coerceAtLeast(0L)
+                    if (from != player.nextPlaybackPositionMs) player.seekNextPlayback(from)
+                }
+                player.setSmartDjFade(transition, 0f, null, transition.incomingGain)
+                val playbackActive =
+                    combine(player.wantsPlaybackState, player.isPlaying, player.playbackStateFlow) { requested, playing, state ->
+                        requested && (playing || state == Player.STATE_ENDED)
+                    }
+
+                // Before the fade the progress is negative, which lets the decks prepare audio that is heard after it starts.
+                suspend fun waitUntil(
+                    positionMs: Long,
+                    onFrame: () -> Unit = {},
+                ): Boolean {
+                    var valid = true
+                    runCrossfadeFrames(playbackActive) {
+                        if (!stillValid()) {
+                            valid = false
+                            return@runCrossfadeFrames false
+                        }
+                        player.setSmartDjFade(transition, progressNow().coerceAtMost(0f), fadeSpan(), transition.incomingGain)
+                        onFrame()
+                        !crossfadeCompletionGuard.hasConsumedCompletion && smartDjManualPosition == null && !smartDjSkipMuted &&
+                            player.getRealtimePositionMs() < positionMs
+                    }
+                    return valid
+                }
+
+                smartDjFadeStartMs = fadeStartMs
+                val startAtMs = fadeStartMs - ((mutedLeadMs + SMART_DJ_START_ALLOWANCE_MS) * outgoingRate).toLong()
+                if (!immediate && !waitUntil(startAtMs)) {
+                    abort(crossfadeCompletionGuard.takeConsumedCompletion())
+                    return@launch
+                }
                 if (!isPreloadedPlaybackModeCurrent() || !player.startNextPlayback()) {
                     abort(crossfadeCompletionGuard.takeConsumedCompletion())
                     return@launch
                 }
+                smartDjMuted = true
                 val renderWaitStartedAt = SystemClock.elapsedRealtime()
                 while (isActive && stillValid() && !player.isNextPlaybackRendering &&
                     SystemClock.elapsedRealtime() - renderWaitStartedAt < NEXT_RENDER_WAIT_TIMEOUT_MS
                 ) {
+                    // The outgoing song must not fade while the incoming one still buffers.
+                    val lead = progressNow()
+                    player.setSmartDjFade(transition, minOf(lead, 0f), if (lead < 0f) fadeSpan() else null, transition.incomingGain)
                     delay(CROSSFADE_UPDATE_INTERVAL_MS.milliseconds)
                 }
                 if (!stillValid() || !player.isNextPlaybackRendering) {
@@ -1119,28 +1252,37 @@ internal class AndroidQueueTransitions(
                     return@launch
                 }
                 SmartDj.reportTransition(active = true)
-                val playbackActive =
-                    combine(player.wantsPlaybackState, player.isPlaying, player.playbackStateFlow) { requested, playing, state ->
-                        requested && (playing || state == Player.STATE_ENDED)
-                    }
+                if (immediate || player.getRealtimePositionMs() > fadeStartMs) fadeStartMs = player.getRealtimePositionMs()
 
-                // Muted preroll: the incoming deck plays silently so its analyzer learns tempo and beat phase.
-                if (transition.prerollMs > 0L) {
-                    val prerollStart = player.getRealtimePositionMs()
-                    val prerollSpan = transition.prerollMs * player.playbackSpeed.value
-                    var valid = true
-                    runCrossfadeFrames(playbackActive) {
-                        if (!stillValid()) {
-                            valid = false
-                            return@runCrossfadeFrames false
+                // Nobody hears the incoming song yet, so a late start is corrected before the fade, not during it.
+                val renderedAt = SystemClock.elapsedRealtime()
+                var corrected = cueMs == null
+                var correctionEndsAt: Long? = null
+                val valid =
+                    waitUntil(fadeStartMs) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (!corrected && now - renderedAt >= SMART_DJ_SETTLE_MS) {
+                            corrected = true
+                            val untilFadeMs = (fadeStartMs - player.getRealtimePositionMs()) / outgoingRate
+                            val errorMs = (checkNotNull(cueMs) - player.nextPlaybackPositionMs) / incomingRate - untilFadeMs
+                            SmartDjPlanner.mutedNudge(errorMs, untilFadeMs.toLong())?.let { (factor, durationMs) ->
+                                player.setSmartDjTempo(outgoingTempo.toFloat(), (plannedTempo * factor).toFloat())
+                                correctionEndsAt = now + durationMs
+                            }
+                            Timber.d("Smart DJ cue error %.0f ms, %.0f ms before the fade", errorMs, untilFadeMs)
                         }
-                        !crossfadeCompletionGuard.hasConsumedCompletion && player.getRealtimePositionMs() - prerollStart < prerollSpan
+                        if (correctionEndsAt?.let { now >= it } == true) {
+                            player.setSmartDjTempo(outgoingTempo.toFloat(), plannedTempo.toFloat())
+                            correctionEndsAt = null
+                        }
                     }
-                    if (!valid) {
-                        abort(crossfadeCompletionGuard.takeConsumedCompletion())
-                        return@launch
-                    }
+                if (!valid) {
+                    abort(crossfadeCompletionGuard.takeConsumedCompletion())
+                    return@launch
                 }
+                if (correctionEndsAt != null) player.setSmartDjTempo(outgoingTempo.toFloat(), plannedTempo.toFloat())
+                // A skip or the crossfader ended the preroll early: the fade starts where the song is now.
+                if (smartDjSkipMuted || smartDjManualPosition != null) fadeStartMs = player.getRealtimePositionMs()
 
                 val outgoingProfile = player.currentSmartDjDeck?.profile
                 val incomingProfile = player.nextSmartDjDeck?.profile
@@ -1159,18 +1301,14 @@ internal class AndroidQueueTransitions(
                 if (beatmatch != null) player.setSmartDjTempo(outgoingTempo.toFloat(), incomingTempo)
                 SmartDj.reportTransition(active = true, bpm = outgoingProfile?.bpm, tempoMatched = beatmatch != null)
 
-                // A cut lands in the middle of its short fade, so it waits until half a fade before a beat.
-                if (style == SmartDjTransitionStyle.CUT) {
-                    val untilCut = smartDjMsUntilBeat(outgoingProfile, outgoingTempo) - transition.fadeMs / 2
-                    if (untilCut > 0L) delay(untilCut.milliseconds)
-                }
-
-                val fadeSpan = (transition.fadeMs * player.playbackSpeed.value).coerceAtLeast(1f)
-                var fadeStart = player.getRealtimePositionMs().toFloat()
+                var fadeStart = fadeStartMs.toFloat()
+                val fadeSpan = fadeSpan()
                 val fadeStartedAt = SystemClock.elapsedRealtime()
                 var nudgeApplied = false
                 var heldByUser = false
-                var progress = if (crossfadeCompletionGuard.hasConsumedCompletion) 1f else 0f
+                var endedAt: Long? = null
+                var endedFrom = 0f
+                var progress = 0f
                 crossfadeController.start(
                     nextSong = nextSong,
                     outgoingSong = outgoingSong,
@@ -1178,6 +1316,9 @@ internal class AndroidQueueTransitions(
                     durationMs = player.nextPlaybackDurationMs,
                 )
                 crossfadeFramesActive = true
+                smartDjMuted = false
+                smartDjFadeStartMs = null
+                if (smartDjSkipMuted) crossfadeSkip = PlaybackCrossfadeSkip(0f, player.nextPlaybackPositionMs)
                 runCrossfadeFrames(playbackActive) {
                     if (!stillValid()) {
                         abort(crossfadeCompletionGuard.takeConsumedCompletion())
@@ -1196,10 +1337,17 @@ internal class AndroidQueueTransitions(
                     }
                     val manual = smartDjManualPosition
                     val position = player.getRealtimePositionMs()
+                    // Song time of the whole fade at its current pace, or null while the user holds the crossfader.
+                    var paceMs: Float? = if (manual != null) null else fadeSpan
                     progress =
                         when {
                             crossfadeCompletionGuard.hasConsumedCompletion -> {
-                                1f
+                                // The outgoing song ended early: the incoming one rises quickly instead of jumping to full volume.
+                                val now = SystemClock.elapsedRealtime()
+                                val since = endedAt ?: now.also { endedAt = it }.also { endedFrom = progress }
+                                val left = (1f - endedFrom).coerceAtLeast(0.01f)
+                                paceMs = (SMART_DJ_EOF_FADE_MS / left * outgoingRate).toFloat()
+                                maxOf(progress, endedFrom + left * (now - since) / SMART_DJ_EOF_FADE_MS)
                             }
 
                             manual != null -> {
@@ -1221,37 +1369,11 @@ internal class AndroidQueueTransitions(
                                 progress,
                                 it.progress(player.nextPlaybackPositionMs, playing = true, clockSpeed = player.playbackSpeed.value),
                             )
+                        paceMs = (PLAYBACK_CROSSFADE_SKIP_MS * outgoingRate).toFloat()
                     }
                     if (progress >= SMART_DJ_CROSSFADER_END) progress = 1f
                     smartDjCrossfader = progress
-                    val (outgoingGain, incomingGain) = SmartDjCurves.gains(style, progress)
-                    player.setCrossfadeVolumes(outgoingGain * 100f, incomingGain * transition.incomingGain * 100f)
-                    if (style == SmartDjTransitionStyle.VINYL_STOP) {
-                        player.setSmartDjTempo(
-                            (SmartDjCurves.vinylTempo(progress) * outgoingTempo).toFloat(),
-                            incomingTempo,
-                            currentPitchFollows = true,
-                        )
-                    }
-                    player.currentSmartDjDeck?.setTransition(
-                        role = SmartDjDeckRole.OUTGOING,
-                        progress = progress,
-                        bassSwap = transition.bassSwap,
-                        echoOut = transition.echoOut,
-                        style = style,
-                        threeBand = transition.threeBand,
-                        earlyBassSwap = transition.earlyBassSwap,
-                        loopMs = transition.loopMs,
-                    )
-                    player.nextSmartDjDeck?.setTransition(
-                        role = SmartDjDeckRole.INCOMING,
-                        progress = progress,
-                        bassSwap = transition.bassSwap,
-                        echoOut = false,
-                        style = style,
-                        threeBand = transition.threeBand,
-                        earlyBassSwap = transition.earlyBassSwap,
-                    )
+                    player.setSmartDjFade(transition, progress, paceMs, transition.incomingGain)
                     crossfadeController.update(
                         progress = progress,
                         positionMs = player.nextPlaybackPositionMs,
@@ -1276,11 +1398,12 @@ internal class AndroidQueueTransitions(
                     SmartDj.Tempos.record(nextSong.id, it)
                 }
                 player.currentSmartDjDeck?.release()
+                smartDjLoudnessJob?.cancel()
                 player.setSmartDjTempo(1f, incomingTempo)
                 var advanceAfterAbort = false
                 if (
                     expectedInstanceId == player.currentPlaybackInstanceId && isPreloadedPlaybackModeCurrent() &&
-                    player.swapToPreloadedQueueNext(token, resource, preloadedQueueSongForPromotion(), transition.incomingGain)
+                    player.swapToPreloadedQueueNext(token, resource, preloadedQueueSongForPromotion())
                 ) {
                     crossfadeCompletionGuard.discardConsumedCompletion()
                     nextTrackPreloadJob = null
@@ -1306,7 +1429,6 @@ internal class AndroidQueueTransitions(
                     player.setSmartDjTempo(1f, 1f)
                     smartDjDeckTempo = 1.0
                     smartDjIncomingTempo = 1.0
-                    player.setCrossfadeVolumes(100f, 0f)
                     cancelNextTrackPreload(resetAttempt = false)
                     if (!advanceAfterAbort && expectedInstanceId == player.currentPlaybackInstanceId) player.skipToNext()
                 }
@@ -1320,31 +1442,28 @@ internal class AndroidQueueTransitions(
     }
 
     /**
-     * Output-time milliseconds until the next beat of the audible song, or 0 without a reliable grid. The
-     * whole-song map's grid is preferred: the live grid is still settling and can put a cut off the beat.
+     * The first position of the audible song from [earliestMs] on where the fade meets a beat: its start, or the
+     * middle of a cut, where the switch is. The whole-song map's grid is preferred: the live grid is still
+     * settling. Without a reliable grid, or when the fade starts at once, it is [earliestMs].
      */
-    private fun smartDjMsUntilBeat(
-        profile: SmartDjTrackProfile?,
-        tempo: Double,
+    private fun smartDjFadeStart(
+        earliestMs: Long,
+        transition: SmartDjTransition,
+        immediate: Boolean,
     ): Long {
-        val position = player.getRealtimePositionMs()
+        if (immediate) return earliestMs
+        val landingMs = if (transition.style == SmartDjTransitionStyle.CUT) transition.fadeMs / 2 else 0L
         val map =
             player.currentPlaybackResource.value
                 ?.videoId
                 ?.let(SmartDj.Maps::get)
                 ?.takeIf { it.steadyGrid }
-        val (anchor, period) =
-            if (map != null) {
-                (map.beatAnchorMs ?: return 0L) to (map.beatPeriodMs ?: return 0L)
-            } else {
-                val anchor = profile?.beatAnchorMs ?: return 0L
-                val period = profile.beatPeriodMs ?: return 0L
-                if (profile.analyzedMs - position !in -500L..SMART_DJ_MAX_ANALYSIS_LEAD_MS.toLong()) return 0L
-                anchor to period
-            }
-        val offset = (anchor - position) % period
-        val untilMedia = if (offset < 0) offset + period else offset
-        return (untilMedia / (player.playbackSpeed.value * tempo)).toLong()
+        if (map != null) return maxOf(earliestMs, map.snap(earliestMs + landingMs, 1, SmartDjSongMap.SnapMode.CEIL) - landingMs)
+        val profile = player.currentSmartDjDeck?.profile?.takeIf { it.confidence >= SmartDjPlanner.MIN_CONFIDENCE }
+        val anchor = profile?.beatAnchorMs ?: return earliestMs
+        val period = profile.beatPeriodMs ?: return earliestMs
+        if (profile.analyzedMs - player.getRealtimePositionMs() !in -500L..SMART_DJ_MAX_ANALYSIS_LEAD_MS.toLong()) return earliestMs
+        return (anchor + ceil((earliestMs + landingMs - anchor) / period) * period).toLong() - landingMs
     }
 
     private data class SmartDjBeatmatch(
@@ -1438,11 +1557,21 @@ internal class AndroidQueueTransitions(
             scope.launch {
                 for (step in 1..SMART_DJ_LOUDNESS_STEPS) {
                     delay((SMART_DJ_LOUDNESS_RESTORE_MS / SMART_DJ_LOUDNESS_STEPS).milliseconds)
-                    if (isCrossfading) return@launch
-                    val gain = fromGain + (1f - fromGain) * step / SMART_DJ_LOUDNESS_STEPS
-                    player.setTransitionVolume(gain * 100f)
+                    player.setSmartDjLevel(fromGain + (1f - fromGain) * step / SMART_DJ_LOUDNESS_STEPS)
                 }
             }
+    }
+
+    /** Drops the tempo and loudness a mix left on the audible deck. */
+    private fun resetSmartDjDeck() {
+        smartDjTempoReleaseJob?.cancel()
+        smartDjTempoReleaseJob = null
+        smartDjLoudnessJob?.cancel()
+        smartDjLoudnessJob = null
+        smartDjDeckTempo = 1.0
+        smartDjIncomingTempo = 1.0
+        player.setSmartDjTempo(1f, 1f)
+        player.setSmartDjLevel(1f)
     }
 
     /**
@@ -1508,10 +1637,11 @@ internal class AndroidQueueTransitions(
         smartDjTempoReleaseJob?.cancel()
         smartDjTempoReleaseJob =
             scope.launch {
-                // Even steps over a minute: each is far below what is heard as a change of speed.
-                val steps = (SmartDjPlanner.TEMPO_RELEASE_MS / SMART_DJ_TEMPO_STEP_MS).toInt()
+                // Every change makes the player drain and restart its time stretching, so the steps are as large as
+                // they can be without being heard as a change of speed.
+                val steps = ceil(abs(fromTempo - 1.0) / SMART_DJ_TEMPO_STEP).toInt().coerceAtLeast(1)
                 for (step in 1..steps) {
-                    delay(SMART_DJ_TEMPO_STEP_MS.milliseconds)
+                    delay((SmartDjPlanner.TEMPO_RELEASE_MS / steps).milliseconds)
                     if (isCrossfading) return@launch
                     smartDjDeckTempo = fromTempo + (1.0 - fromTempo) * step / steps
                     player.setSmartDjTempo(smartDjDeckTempo.toFloat(), 1f)
@@ -1523,6 +1653,11 @@ internal class AndroidQueueTransitions(
 
     // Skipping during an audible fade finishes it quickly and keeps the incoming track playing instead of restarting it.
     private fun finishCrossfadeForSkip(): Boolean {
+        if (smartDjMuted && crossfadeJob?.isActive == true && player.isPlaying.value) {
+            // The incoming song already rolls muted next to its cue: fade it in now instead of loading it again.
+            smartDjSkipMuted = true
+            return true
+        }
         val state = crossfadeController.state.value ?: return false
         if (SmartDj.isActive && smartDjTransitionStyle != null && crossfadeSkip == null) penalizeSmartDjStyle()
         if (!crossfadeFramesActive || crossfadeJob?.isActive != true || !player.isPlaying.value || state.progress >= 1f) return false
@@ -1538,13 +1673,17 @@ internal class AndroidQueueTransitions(
         crossfadeSkip = null
         crossfadeController.cancel()
         crossfadeCompletionGuard.clear()
-        smartDjTempoReleaseJob?.cancel()
-        smartDjTempoReleaseJob = null
         player.currentSmartDjDeck?.release()
         player.nextSmartDjDeck?.release()
-        player.setSmartDjTempo(1f, 1f)
-        smartDjDeckTempo = 1.0
-        smartDjIncomingTempo = 1.0
+        resetSmartDjDeck()
+        smartDjMuted = false
+        smartDjSkipMuted = false
+        smartDjFadeStartMs = null
+        smartDjManualPosition = null
+        smartDjTransitionStyle = null
+        smartDjCrossfader = 0f
+        // The prepared song was used up by the cancelled fade, for example by a seek, and may be prepared again.
+        if (isCrossfading) nextTrackPreloadAttempt = null
         SmartDj.reportTransition(active = false)
         player.cancelNext()
         isCrossfading = false

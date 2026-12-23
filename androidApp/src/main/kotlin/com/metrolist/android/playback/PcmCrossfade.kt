@@ -15,6 +15,8 @@ internal class PcmCrossfade(
         val progress: Float,
         val durationMs: Long,
         val speed: Float,
+        /** Gain of this track at a progress, or null for the equal-power crossfade. Progress is negative before the fade starts. */
+        val curve: ((Float) -> Float)? = null,
     )
 
     private val channels = Integer.bitCount(output.config.channelMask)
@@ -49,9 +51,12 @@ internal class PcmCrossfade(
                     val endUs = Util.sampleCountToDurationUs(output.writtenBytes / (channels * 2) + frames, output.config.sampleRate)
                     val queuedUs = (endUs - output.positionUs.coerceAtLeast(0L)).coerceAtLeast(0L)
                     val speed = if (output.config.usePlaybackParameters) 1f else fade.speed
-                    val gains = playbackCrossfadeGains(fade.progress + queuedUs * speed / (fade.durationMs * 1_000f))
+                    val progress = fade.progress + queuedUs * speed / (fade.durationMs * 1_000f)
+                    val gain =
+                        fade.curve?.invoke(progress)
+                            ?: playbackCrossfadeGains(progress).let { if (fade.incoming) it.second else it.first }
                     if (output.writtenBytes == 0L && fade.incoming) lastGain = 0f
-                    scale(buffer, frames, if (fade.incoming) gains.second else gains.first)
+                    scale(buffer, frames, gain)
                 }
             }
         // A nonblocking write can consume only part of the block. Retry those exact samples without scaling them twice.

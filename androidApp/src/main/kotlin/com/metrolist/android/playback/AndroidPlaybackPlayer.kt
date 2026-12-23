@@ -11,6 +11,7 @@ import com.metrolist.shared.playback.PlaybackSeekSource
 import com.metrolist.shared.playback.QueuePlaybackRequest
 import com.metrolist.shared.playback.QueueRemoval
 import com.metrolist.shared.playback.SeekableMediaSource
+import com.metrolist.shared.smartdj.SmartDjTransition
 import com.metrolist.shared.youtube.playback.PlaybackResource
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -121,14 +122,22 @@ interface AndroidPlaybackPlayer {
         durationMs: Long,
     )
 
-    /** Sets both transition volumes directly, for Smart DJ's per-style curves; ordinary crossfades use [setCrossfadeProgress]. */
-    fun setCrossfadeVolumes(
-        outgoingLevel: Float,
+    /**
+     * Drives both volumes and both decks of a Smart DJ transition; ordinary crossfades use [setCrossfadeProgress].
+     *
+     * @param progress position of the fade as heard now; negative before it starts
+     * @param spanMs outgoing song time the whole fade takes at its current pace, or null while the progress is held
+     * @param incomingLevel volume of the incoming song on top of the fade; it stays after promotion until [setSmartDjLevel]
+     */
+    fun setSmartDjFade(
+        transition: SmartDjTransition,
+        progress: Float,
+        spanMs: Float?,
         incomingLevel: Float,
-    ) {
-        setTransitionVolume(outgoingLevel)
-        setNextVolume(incomingLevel)
-    }
+    )
+
+    /** Volume of the audible song after a loudness-matched transition; 1 is neutral. */
+    fun setSmartDjLevel(level: Float)
 
     fun startNextPlayback(): Boolean
 
@@ -157,14 +166,10 @@ interface AndroidPlaybackPlayer {
     /** Smart DJ deck in the preloaded next player's PCM chain. */
     val nextSmartDjDeck: SmartDjDeckAudioProcessor?
 
-    /**
-     * Smart DJ tempo factors on top of the user's speed for the audible and the next player; 1 is neutral.
-     * With [currentPitchFollows], the audible player's pitch follows its tempo like a slowing record.
-     */
+    /** Smart DJ tempo factors on top of the user's speed for the audible and the next player; 1 is neutral. */
     fun setSmartDjTempo(
         current: Float,
         next: Float,
-        currentPitchFollows: Boolean = false,
     )
 
     fun setTempoPitch(

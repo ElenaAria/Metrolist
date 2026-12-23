@@ -221,11 +221,14 @@ data class SmartDjDeckControl(
     val earlyBassSwap: Boolean = false,
     /** Length of the outgoing loop captured at the start of the transition, or 0 for none. */
     val loopMs: Long = 0L,
+    /** Spacing of the transition echo, in song time. */
+    val echoDelayMs: Int = DEFAULT_ECHO_DELAY_MS,
 ) {
     val engaged: Boolean get() = role != SmartDjDeckRole.SOLO || abs(userFilter) >= USER_FILTER_DEADZONE || userEcho
 
     companion object {
         const val USER_FILTER_DEADZONE = 0.02f
+        const val DEFAULT_ECHO_DELAY_MS = 375
         val Idle = SmartDjDeckControl()
     }
 }
@@ -388,6 +391,11 @@ class SmartDjDeckEffects(
     private var historyFilled = 0
     private var rewindRead = -1.0
 
+    // How far a vinyl stop reads behind the newest input, and its last read speed.
+    private var vinylLag = 0.0
+    private var vinylRate = 1.0
+    private var echoGate = 1f
+
     // Outgoing loop: captured at the start of the transition, then repeated.
     private var loop = FloatArray(0)
     private var loopFrames = 0
@@ -399,6 +407,8 @@ class SmartDjDeckEffects(
         samples: ShortArray,
         count: Int,
     ) {
+        // A rewind reads back from the moment it started, so that moment must not move on.
+        if (rewindRead >= 0.0) return
         for (i in 0 until count) {
             history[historyWrite] = samples[i]
             historyWrite++
@@ -411,7 +421,17 @@ class SmartDjDeckEffects(
 
     fun reset() {
         amount = 0f
+        historyWrite = 0
+        historyFilled = 0
+        rewindRead = -1.0
+        clearLoop()
         clearState()
+    }
+
+    private fun clearLoop() {
+        loopFrames = 0
+        loopFilled = 0
+        loopRead = 0
     }
 
     /** Returns false when the chunk was left untouched. */
@@ -443,12 +463,16 @@ class SmartDjDeckEffects(
         } else {
             rewindRead = -1.0
         }
+        if (control.style == SmartDjTransitionStyle.VINYL_STOP && role == SmartDjDeckRole.OUTGOING) {
+            playVinylStop(work, frames, p)
+        } else {
+            vinylLag = 0.0
+            vinylRate = 1.0
+        }
         if (role == SmartDjDeckRole.OUTGOING && control.loopMs > 0L && !outgoingRewind) {
             playLoop(work, frames, control.loopMs)
         } else if (loopFrames != 0) {
-            loopFrames = 0
-            loopFilled = 0
-            loopRead = 0
+            clearLoop()
         }
 
         // Transition filters.
@@ -498,11 +522,16 @@ class SmartDjDeckEffects(
         val echoOutStyle = control.style == SmartDjTransitionStyle.ECHO_OUT && role == SmartDjDeckRole.OUTGOING
         if (echoOutStyle) {
             val gate = SmartDjCurves.echoOutDryGain(p)
-            if (gate < 1f) for (i in 0 until samples) work[i] *= gate
+            // The gate moves within the block, so closing it does not step.
+            if (gate < 1f || echoGate < 1f) {
+                val step = (gate - echoGate) / frames
+                for (i in 0 until samples) work[i] *= echoGate + step * (i / channels + 1)
+            }
+            echoGate = gate
             echo.process(
                 work,
                 frames,
-                ECHO_DELAY_MS * sampleRate / 1000,
+                control.echoDelayMs * sampleRate / 1000,
                 ECHO_OUT_FEEDBACK,
                 echo.dampingCoefficient(ECHO_DAMPING_HZ),
                 SmartDjCurves.echoOutWet(p),
@@ -512,7 +541,7 @@ class SmartDjDeckEffects(
             echo.process(
                 buffer = work,
                 frames = frames,
-                delayFrames = ECHO_DELAY_MS * sampleRate / 1000,
+                delayFrames = control.echoDelayMs * sampleRate / 1000,
                 feedback = ECHO_FEEDBACK,
                 dampCoef = echo.dampingCoefficient(ECHO_DAMPING_HZ),
                 wet = ECHO_WET * SmartDjCurves.echoAmount(p),
@@ -597,39 +626,70 @@ class SmartDjDeckEffects(
         }
     }
 
-    /** Records [loopMs] of the outgoing song, then repeats it with short crossfades at the seam. */
+    /** Replaces the block with the song slowing to a stop, its pitch falling with it like a record under a braked platter. */
+    private fun playVinylStop(
+        work: FloatArray,
+        frames: Int,
+        p: Float,
+    ) {
+        val historyFrames = historyFilled / channels
+        val totalFrames = history.size / channels
+        val newestFrame = (historyWrite / channels - 1 + totalFrames) % totalFrames
+        val rate = SmartDjCurves.vinylTempo(p).toDouble()
+        val rateStep = (rate - vinylRate) / frames
+        for (i in 0 until frames) {
+            vinylRate += rateStep
+            vinylLag += 1.0 - vinylRate
+            val back = frames - 1 - i + vinylLag
+            val whole = back.toInt()
+            val fraction = (back - whole).toFloat()
+            val audible = whole + 1 < historyFrames
+            val newer = (newestFrame - whole + totalFrames) % totalFrames
+            val older = (newer - 1 + totalFrames) % totalFrames
+            for (c in 0 until channels) {
+                work[i * channels + c] =
+                    if (audible) {
+                        (history[newer * channels + c] * (1f - fraction) + history[older * channels + c] * fraction) / 32768f
+                    } else {
+                        0f
+                    }
+            }
+        }
+        vinylRate = rate
+    }
+
+    /**
+     * Records [loopMs] of the outgoing song, then repeats it. The audio that follows the loop fades into the
+     * loop's start, so every repeat takes exactly [loopMs] and the seam does not click.
+     */
     private fun playLoop(
         work: FloatArray,
         frames: Int,
         loopMs: Long,
     ) {
         if (loopFrames == 0) {
+            clearLoop()
             loopFrames = (loopMs * sampleRate / 1000).toInt().coerceIn(sampleRate / 4, MAX_LOOP_SECONDS * sampleRate)
             if (loop.size < loopFrames * channels) loop = FloatArray(loopFrames * channels)
-            loopFilled = 0
-            loopRead = 0
         }
         val seam = minOf(SEAM_FRAMES, loopFrames / 4)
         for (i in 0 until frames) {
             if (loopFilled < loopFrames) {
                 for (c in 0 until channels) loop[loopFilled * channels + c] = work[i * channels + c]
                 loopFilled++
-                if (loopFilled == loopFrames) loopRead = seam
                 continue
             }
-            val fromEnd = loopFrames - loopRead
-            for (c in 0 until channels) {
-                var y = loop[loopRead * channels + c]
-                // Blend the loop's end into its start so the seam does not click.
-                if (fromEnd <= seam) {
-                    val t = 1f - fromEnd.toFloat() / seam
-                    val start = loop[(seam - fromEnd).coerceIn(0, loopFrames - 1) * channels + c]
-                    y = y * (1f - t) + start * t
+            if (loopFilled < loopFrames + seam) {
+                val t = (loopFilled - loopFrames + 1f) / (seam + 1)
+                for (c in 0 until channels) {
+                    val at = loopRead * channels + c
+                    loop[at] = work[i * channels + c] * (1f - t) + loop[at] * t
                 }
-                work[i * channels + c] = y
+                loopFilled++
             }
+            for (c in 0 until channels) work[i * channels + c] = loop[loopRead * channels + c]
             loopRead++
-            if (loopRead >= loopFrames) loopRead = seam
+            if (loopRead == loopFrames) loopRead = 0
         }
     }
 
@@ -643,12 +703,15 @@ class SmartDjDeckEffects(
         userEcho.clear()
         echoDirty = false
         userEchoDirty = false
+        echoGate = 1f
+        vinylLag = 0.0
+        vinylRate = 1.0
         lastTransitionHighPassHz = SmartDjCurves.BASS_FLOOR_HZ
     }
 
     private companion object {
         const val ENGAGE_SECONDS = 0.080f
-        const val ECHO_DELAY_MS = 375
+        const val ECHO_DELAY_MS = SmartDjDeckControl.DEFAULT_ECHO_DELAY_MS
         const val ECHO_FEEDBACK = 0.40f
         const val ECHO_OUT_FEEDBACK = 0.55f
         const val ECHO_DAMPING_HZ = 3500f
@@ -656,7 +719,7 @@ class SmartDjDeckEffects(
         const val USER_ECHO_FEEDBACK = 0.45f
         const val USER_ECHO_WET = 0.35f
         const val USER_ECHO_TAIL_SECONDS = 3
-        const val HISTORY_SECONDS = 3
+        const val HISTORY_SECONDS = 4
         const val MAX_LOOP_SECONDS = 16
         const val SEAM_FRAMES = 192
     }

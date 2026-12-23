@@ -450,23 +450,40 @@ class SmartDjSongAnalyzer(
         var bestPeriod = coarsePeriod
         var bestOffset = 0.0
         var bestSum = Double.NEGATIVE_INFINITY
+
+        fun tryGrid(
+            period: Double,
+            offset: Double,
+        ) {
+            var sum = 0.0
+            var position = offset
+            while (position < hops - 1) {
+                val lower = position.toInt()
+                sum += onset[lower] + (onset[lower + 1] - onset[lower]) * (position - lower)
+                position += period
+            }
+            if (sum > bestSum) {
+                bestSum = sum
+                bestPeriod = period
+                bestOffset = offset
+            }
+        }
         for (step in -GRID_STEPS..GRID_STEPS) {
             val period = coarsePeriod * (1.0 + step * GRID_SPAN / GRID_STEPS)
             var offset = 0.0
             while (offset < period) {
-                var sum = 0.0
-                var position = offset
-                while (position < hops - 1) {
-                    val lower = position.toInt()
-                    sum += onset[lower] + (onset[lower + 1] - onset[lower]) * (position - lower)
-                    position += period
-                }
-                if (sum > bestSum) {
-                    bestSum = sum
-                    bestPeriod = period
-                    bestOffset = offset
-                }
+                tryGrid(period, offset)
                 offset += PHASE_STEP
+            }
+        }
+        // One coarse step moves the last beats of a four-minute song by about 60 ms, and transitions happen there.
+        val coarseBest = bestPeriod
+        val coarseOffset = bestOffset
+        for (step in -FINE_STEPS..FINE_STEPS) {
+            val period = coarseBest + coarsePeriod * step * GRID_SPAN / GRID_STEPS / FINE_STEPS
+            for (shift in -FINE_PHASE_STEPS..FINE_PHASE_STEPS) {
+                val offset = coarseOffset + shift * PHASE_STEP
+                if (offset >= 0.0) tryGrid(period, offset)
             }
         }
         return bestPeriod to bestOffset
@@ -484,6 +501,8 @@ class SmartDjSongAnalyzer(
         const val GRID_STEPS = 16
         const val GRID_SPAN = 0.004
         const val PHASE_STEP = 0.25
+        const val FINE_STEPS = 8
+        const val FINE_PHASE_STEPS = 12
         const val SILENCE_DB = -90f
         const val AUDIBLE_DB = -60f
         const val SILENCE_BELOW_TYPICAL_DB = 30f

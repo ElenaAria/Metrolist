@@ -32,7 +32,7 @@ On synthetic tracks between 92 and 140 BPM the tempo error stays below 0.05 % an
 - Volumes follow DJ curves: the incoming song reaches full level by the middle while the outgoing one holds, then the outgoing song falls away.
 - The bass swap moves a 200 Hz high-pass from the incoming to the outgoing song in the middle third, so the two never stack their low end. The outgoing song gets a damped echo-out unless the mix started in a quiet outro.
 
-Beatmatch mode starts the incoming song 8 seconds early at zero volume so its deck learns the beat grid. The planner then matches its tempo within 6 %, trying half and double time, and nudges it by at most 2 % until the beats line up. Live tempos are only matched at a confidence of 0.5 or more. Sonic keeps the pitch the user chose. After the transition the song keeps the matched tempo and returns to its own tempo in even steps over 60 seconds, about 0.1 % per second, which is not heard as a change of speed. The next mix starts from the tempo the audible song plays at, so no deck jumps in speed. When either tempo is unknown, the transition mixes without tempo changes.
+Beatmatch mode starts the incoming song 8 seconds early at zero volume so its deck learns the beat grid. The planner then matches its tempo within 6 %, trying half and double time, and nudges it by at most 2 % until the beats line up. Live tempos are only matched at a confidence of 0.5 or more. Sonic keeps the pitch the user chose. After the transition the song keeps the matched tempo and returns to its own tempo over 60 seconds in steps of at most 0.25 %, because every tempo change makes Media3 drain and restart the audio processors. The next mix starts from the tempo the audible song plays at, so no deck jumps in speed. When either tempo is unknown, the transition mixes without tempo changes.
 
 Mix style is chosen on the Smart DJ screen or in the player menu. The player menu also turns Smart DJ on for the queue that is playing, without leaving it, and offers **Mix now** while a session runs.
 
@@ -48,9 +48,17 @@ When both songs are mapped, `SmartDjPlanner.bestTransition` replaces the time-ba
 - A blend lays the incoming intro over the outgoing outro: it lasts as many whole 8-beat bars of the intro as fit, 16 to 32 beats, and the incoming song enters so that its intro ends as the fade ends.
 - A cut enters the incoming song so that the switch lands on its drop. A vinyl stop and an echo-out bring the incoming song in close to its intro end or drop.
 - Far-apart tempos choose echo-out or a vinyl stop, about a quarter of transitions into a song with a drop become cuts, and a long intro chooses a blend.
-- In Beatmatch mode the incoming tempo is matched from the two grids. After a 1-second muted preroll at the cue point, the phase error between the grids sets the nudge, with no live analysis needed.
+- In Beatmatch mode the incoming tempo is matched from the two grids. The phase error left after the muted preroll sets the nudge, with no live analysis needed.
 
 The live panel shows the suggested style, the out and in points, the length, both tempos and the reasons. Picking a style plans the transition again with that style. **Mix now** uses the suggested plan.
+
+## Timing
+
+A session checks every 50 ms whether the next mix is due, also with the screen off. The incoming song starts muted up to 2.5 seconds ahead of the fade (1 second for **Mix now**), or later when its cue is closer to its start, so its first beats are not lost. The planner compares where it is with where it has to be when the fade starts, and corrects the difference with up to 10 % speed while nobody hears it. If a seek or a late analysis passed the planned moment, the mix waits for the last beat from which the fade still fits.
+
+Android renders audio up to 750 ms before it is heard. `setSmartDjFade` therefore publishes the progress together with the song position it belongs to, negative before the fade starts. `PcmCrossfade` and the decks work out the progress of each block from its own place in the song, so volumes, filters, echo and effects meet at the same moment. Players with separate audio sessions use player volume for the fade. The crossfader is applied to newly rendered audio, so on a shared session it is heard with that delay.
+
+A tempo change flushes the audio processors without moving the song. The deck recognizes this by the position and keeps its effects and its analysis; only a seek or a new song resets them.
 
 ## Starting a session
 
@@ -75,9 +83,9 @@ A blend is no longer than the incoming song's family allows, so a club track int
 
 On top of the family rules:
 
-- **Key matching** reports matching keys and keeps clashing keys (three or more Camelot steps apart) to 8-beat overlaps.
-- **Vocal avoidance** moves a blend by 8 beats, or shortens it, when both songs' vocal scores during the fade exceed 3 dB.
-- **Loudness matching** starts a louder incoming song at the outgoing level (down to half the volume) and raises it to its own level in ten steps over ten seconds after the mix.
+- **Key matching** reports matching keys and keeps clashing keys (three or more Camelot steps apart) to 8-beat overlaps, also in families with longer blends.
+- **Vocal avoidance** moves a blend by 8 beats, or shortens it from the front, when both songs' vocal scores during the fade exceed 3 dB.
+- **Loudness matching** starts a louder incoming song at the outgoing level (down to half the volume) and raises it to its own level over ten seconds after the mix. It compares the levels after audio normalization.
 - **Three-band EQ** brings the incoming highs in first (high shelf at 3 kHz from -15 dB), then the mids (bell at 1 kHz from -12 dB), while the bass swap trades the lows; the outgoing song gives them up in the same order.
 - **Build-up loop** captures the outgoing song's last loud four bars before a breakdown outro and repeats them under the incoming intro.
 - **Rewind** plays the outgoing song's last seconds backwards, faster and faster, and the incoming song hits right after.
@@ -96,8 +104,8 @@ Each transition has a style. With both songs mapped, `bestTransition` picks it f
 | Blend | 16 or 32 beats | The DJ fade with bass swap and echo-out described above |
 | Filter sweep | 16 beats, 3 to 12 s | A high-pass rises to 1.5 kHz on the outgoing song while a low-pass opens from 300 Hz on the incoming one |
 | Echo out | 8 beats, 3 to 8 s | The outgoing deck closes its dry signal and leaves a damped echo with 0.55 feedback; the player stays up so the repeats ring out |
-| Vinyl stop | 2.5 s | The outgoing song slows to 15 % with its pitch falling, like a platter stopping, then the incoming song drops in |
-| Cut | 0.8 s | After a 1.5 s muted preroll, the switch lands on a beat of the outgoing song, taken from the whole-song grid when it is mapped |
+| Vinyl stop | 2.5 s | The outgoing deck slows its own audio to 15 % with the pitch falling, like a platter stopping, then the incoming song drops in |
+| Cut | 0.8 s | The switch in the middle lands on a beat of the outgoing song and on the incoming song's drop, taken from the whole-song grids when they are mapped |
 | Rewind | 1.4 s | The outgoing deck plays its last seconds backwards, speeding up to 8 times, and the incoming song hits after it |
 
 Matching tempos favour blends and sweeps; tempos more than 6 % apart favour echo-outs, which hide the change. Beatmatching applies to blends and filter sweeps in Beatmatch mode.
@@ -112,7 +120,7 @@ While a session runs, the Smart DJ screen shows both decks with title, tempo (fr
 - **Hold for echo** adds an echo while it is held; the repeats ring out for up to three seconds after release.
 - The filter slider closes a low-pass to the left and raises a high-pass to the right. Releasing it near the middle turns it off.
 
-The decks apply the filter and the echo to every player, so they keep working through a transition.
+The echo of a transition repeats every three quarters of a beat. The decks apply the filter and the echo to every player, so they keep working through a transition.
 
 ## Verification
 

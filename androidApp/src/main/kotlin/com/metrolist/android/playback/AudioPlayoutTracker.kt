@@ -17,6 +17,9 @@ internal class AudioPlayoutTracker {
     @Volatile var fade: PcmCrossfade.Fade? = null
     val canFadePcm: Boolean get() = output?.crossfade != null
 
+    /** Like [canFadePcm], but also true while a seek has closed the output, whose replacement then starts with the fade. */
+    val mayFadePcm: Boolean get() = output.let { it == null || it.crossfade != null }
+
     internal class OutputProgress(
         val config: AudioOutputProvider.OutputConfig,
         val audioOutput: AudioOutput,

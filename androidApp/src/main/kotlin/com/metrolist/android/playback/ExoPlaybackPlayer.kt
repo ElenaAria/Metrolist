@@ -92,6 +92,9 @@ import com.metrolist.shared.playback.playbackOutputGain
 import com.metrolist.shared.playback.songsShareAlbum
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.smartdj.SmartDj
+import com.metrolist.shared.smartdj.SmartDjCurves
+import com.metrolist.shared.smartdj.SmartDjDeckRole
+import com.metrolist.shared.smartdj.SmartDjTransition
 import com.metrolist.shared.state.GlobalYouTube
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.state.SongMetadataState
@@ -149,9 +152,11 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val PREPARATION_TIMEOUT_MS = 15_000L
-private const val SMART_DJ_MIN_TEMPO = 0.9f
-private const val SMART_DJ_VINYL_MIN_TEMPO = 0.1f
-private const val SMART_DJ_MAX_TEMPO = 1.1f
+
+// Two matched songs in a row can add up to 12 %, plus the muted correction before a fade.
+private const val SMART_DJ_MIN_TEMPO = 0.75f
+private const val SMART_DJ_MAX_TEMPO = 1.25f
+private const val SMART_DJ_HELD_FADE_MS = 1_000_000_000_000L
 private const val RELEASE_STATS_TIMEOUT_MS = 2_000L
 private const val MUSIC_VIDEO_TAG = "MusicVideo"
 private const val RESTART_CURRENT_ITEM_THRESHOLD_MS = 5_000L
@@ -426,7 +431,10 @@ class ExoPlaybackPlayer(
 
     @Volatile private var smartDjNextTempo = 1f
 
-    @Volatile private var smartDjCurrentPitchFollows = false
+    // Loudness match of a Smart DJ transition, kept apart from the fade so it can outlive it.
+    private var smartDjCurrentLevel = 1f
+    private var smartDjNextLevel = 1f
+    private var smartDjFading = false
     private val audioTrackConfigurations = WeakHashMap<ExoPlayer, AudioTrackConfig>()
     private val playerInstanceIds = WeakHashMap<Player, Long>()
     private val pendingVolumeLogs = mutableMapOf<Player, Job>()
@@ -2084,7 +2092,7 @@ class ExoPlaybackPlayer(
                         },
                 )
             normalizationProcessors[candidate]?.resource = resource
-            if (startPaused && !separateAudioSession && Settings.shared.crossfadeEnabled) {
+            if (startPaused && !separateAudioSession && SmartDj.effectiveCrossfadeEnabled()) {
                 silenceSupport.getValue(candidate).playoutTracker.waitingForStart = true
             }
             var candidateAudioSource: SeekableMediaSource? = null
@@ -2334,12 +2342,9 @@ class ExoPlaybackPlayer(
     override fun setSmartDjTempo(
         current: Float,
         next: Float,
-        currentPitchFollows: Boolean,
     ) {
         synchronized(tempoPitchLock) {
-            smartDjCurrentPitchFollows = currentPitchFollows
-            smartDjCurrentTempo =
-                current.coerceIn(if (currentPitchFollows) SMART_DJ_VINYL_MIN_TEMPO else SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
+            smartDjCurrentTempo = current.coerceIn(SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
             smartDjNextTempo = next.coerceIn(SMART_DJ_MIN_TEMPO, SMART_DJ_MAX_TEMPO)
             val parameters = PlaybackParameters(_playbackSpeed.value, _playbackPitch.value)
             setPlaybackParameters(exo, parameters)
@@ -2357,9 +2362,8 @@ class ExoPlaybackPlayer(
                 player === nextPlayer -> smartDjNextTempo
                 else -> 1f
             }
-        // Beatmatching changes tempo only and Sonic keeps the user's pitch; a vinyl stop bends both.
-        val pitch = if (player === exo && smartDjCurrentPitchFollows) requested.pitch * tempo else requested.pitch
-        val parameters = if (tempo == 1f) requested else PlaybackParameters(requested.speed * tempo, pitch)
+        // Beatmatching changes tempo only and Sonic keeps the user's pitch.
+        val parameters = if (tempo == 1f) requested else PlaybackParameters(requested.speed * tempo, requested.pitch)
         if (parameters.speed == 1f && parameters.pitch == 1f) {
             player.playbackParameters = parameters
             updateOffloadPreferences(player, parameters)
@@ -2451,6 +2455,49 @@ class ExoPlaybackPlayer(
         applyPlaybackGains()
     }
 
+    override fun setSmartDjFade(
+        transition: SmartDjTransition,
+        progress: Float,
+        spanMs: Float?,
+        incomingLevel: Float,
+    ) {
+        val incoming = nextPlayer ?: return
+        val outgoing = exo
+        val style = transition.style
+        val (outgoingGain, incomingGain) = SmartDjCurves.gains(style, progress)
+        smartDjFading = true
+        transitionGain = outgoingGain
+        nextTransitionGain = incomingGain
+        smartDjNextLevel = incomingLevel.coerceIn(0f, 1f)
+        val outgoingSpeed = _playbackSpeed.value * smartDjCurrentTempo
+        val incomingSpeed = _playbackSpeed.value * smartDjNextTempo
+        // The fade takes the same time for both songs, but each counts it in its own song time.
+        val incomingSpanMs = spanMs?.let { it * incomingSpeed / outgoingSpeed }
+        val outgoingTracker = silenceSupport.getValue(outgoing).playoutTracker
+        val incomingTracker = silenceSupport.getValue(incoming).playoutTracker
+        if (outgoing.audioSessionId == incoming.audioSessionId && outgoingTracker.mayFadePcm && incomingTracker.mayFadePcm) {
+            outgoingTracker.fade =
+                PcmCrossfade.Fade(false, progress, spanMs.fadeDurationMs(), outgoingSpeed) { SmartDjCurves.gains(style, it).first }
+            incomingTracker.fade =
+                PcmCrossfade.Fade(true, progress, incomingSpanMs.fadeDurationMs(), incomingSpeed) { SmartDjCurves.gains(style, it).second }
+        } else {
+            outgoingTracker.fade = null
+            incomingTracker.fade = null
+        }
+        smartDjDecks[outgoing]?.transition =
+            SmartDjDeckTransition(transition, SmartDjDeckRole.OUTGOING, progress, outgoing.currentPosition, spanMs)
+        smartDjDecks[incoming]?.transition =
+            SmartDjDeckTransition(transition, SmartDjDeckRole.INCOMING, progress, incoming.currentPosition, incomingSpanMs)
+        applyPlaybackGains()
+    }
+
+    private fun Float?.fadeDurationMs(): Long = this?.toLong()?.coerceAtLeast(1L) ?: SMART_DJ_HELD_FADE_MS
+
+    override fun setSmartDjLevel(level: Float) {
+        smartDjCurrentLevel = level.coerceIn(0f, 1f)
+        applyPlaybackGains()
+    }
+
     private fun applyPlaybackGains() {
         normalizationProcessors[exo]?.let {
             it.resource = currentResource
@@ -2462,8 +2509,8 @@ class ExoPlaybackPlayer(
         }
         updateOffloadPreferences(exo)
         nextPlayer?.let { updateOffloadPreferences(it) }
-        applyPlayerGain(exo, currentResource, transitionGain)
-        nextPlayer?.let { applyPlayerGain(it, nextResource, nextTransitionGain) }
+        applyPlayerGain(exo, currentResource, transitionGain, smartDjCurrentLevel)
+        nextPlayer?.let { applyPlayerGain(it, nextResource, nextTransitionGain, smartDjNextLevel) }
         fadingOut?.let { tail ->
             normalizationProcessors[tail.player]?.resource = tail.resource
             applyPlayerGain(tail.player, tail.resource, tail.gain)
@@ -2474,13 +2521,14 @@ class ExoPlaybackPlayer(
         player: ExoPlayer,
         resource: PlaybackResource?,
         gain: Float,
+        level: Float = 1f,
     ) {
         val tracker = silenceSupport[player]?.playoutTracker ?: return
         player.volume =
             playbackOutputGain(
                 effectivePlaybackVolume(_volume.value, audioOutputEnabled),
                 sleepTimerGain,
-                if (tracker.fade == null) gain else 1f,
+                if (tracker.fade == null) gain * level else level,
                 resource.normalizationGain().coerceAtMost(1f),
             )
         if (player === exo || (player === nextPlayer && nextStarted)) tracker.waitingForStart = false
@@ -2500,7 +2548,8 @@ class ExoPlaybackPlayer(
         val candidate = nextPlayer ?: return false
         if (nextFailed || candidate.playerError != null || candidate.playbackState == Player.STATE_ENDED) return false
         nextStarted = true
-        if (nextTransitionGain == 0f) {
+        // A Smart DJ transition has set its own fade, which the ordinary crossfade must not replace.
+        if (nextTransitionGain == 0f && !smartDjFading) {
             setCrossfadeProgress(0f, _duration.value - getRealtimePositionMs())
         } else {
             applyPlaybackGains()
@@ -2593,6 +2642,8 @@ class ExoPlaybackPlayer(
 
     private fun cancelNextInternal(preserveTransitionGain: Boolean = false) {
         smartDjNextTempo = 1f
+        smartDjNextLevel = 1f
+        smartDjFading = false
         nextGeneration++
         val playlistIndex = nextPlaylistIndex
         val isPlayingPreload = playlistIndex in 0 until exo.mediaItemCount && playlistIndex == exo.currentMediaItemIndex
@@ -2750,7 +2801,9 @@ class ExoPlaybackPlayer(
         exo = candidate
         smartDjCurrentTempo = smartDjNextTempo
         smartDjNextTempo = 1f
-        smartDjCurrentPitchFollows = false
+        smartDjCurrentLevel = smartDjNextLevel
+        smartDjNextLevel = 1f
+        smartDjFading = false
         candidate.repeatMode = if (repeatOneEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         sharedAudioSessionId = candidate.audioSessionId
         if (!usesPlaylist) offloadSleepStallTracker.reset()
