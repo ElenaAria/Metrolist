@@ -163,7 +163,7 @@ Checked outside the app, on 21 recordings, three of them with known beats, and 8
 
 - Beats of songs with a steady tempo are within 1.1 ms (95th percentile), and the first beat of the bar was right in all 11 songs with known bars. A synthetic song with a drifting tempo stays within 17 ms. Section borders of the synthetic songs were found with a precision of 0.88 and a recall of 0.98.
 - `SmartDjStretch` keeps attacks within 11 ms up to 6 % and within 6 ms at 1 %, and doubled or lost none.
-- The desktop player mixed real files on a simulated sound card that reports its position in 10 ms steps. The two songs met within 2 ms, as measured on the recorded output, also after pausing. Skipping, seeking, stopping the session, moving the crossfader and a song that ends during its fade were run through as well.
+- The desktop player mixed real files on a simulated sound card that reports its position in 10 ms steps. The two songs met within 2 ms, or 4 ms with a matched tempo, as measured on the recorded output. That held for Vorbis and Opus files, from Opus into AAC, and after pausing. The same song had its beats at the same places in all three formats, to 1 ms. Skipping, seeking, stopping the session, moving the crossfader and a song that ends during its fade were run through as well.
 
 Not checked: how any of it sounds, real sound cards and Bluetooth, the accuracy and the CPU use on phones, and vocal detection on real songs.
 
