@@ -294,7 +294,8 @@ internal class DesktopSmartDj(
                 ?.let { unmapped(it, next, reachableMs) }
         }
         if (plan != null) {
-            if (reachableMs < plan.mixOutMs) return null
+            val loadMs = if (plan.cueInMs > LEAD_MS) LOAD_MS else 0L
+            if (reachableMs + loadMs * rate < plan.mixOutMs) return null
             if (reachableMs - plan.mixOutMs <= LATE_MS * rate) return plan.toMix(plan.mixOutMs.toDouble())
             // A seek or a late analysis passed the planned moment. A performance plans again; others mix as late as the song allows.
             if (performing) return null
@@ -365,7 +366,7 @@ internal class DesktopSmartDj(
             if (leadFromMs < 0.0) incoming.shift(leadFromMs)
             // The deck keeps the song silent until its fade, so the output can be open.
             player.setNextVolume(OPEN_VOLUME)
-            while (untilMs(mix.mixOutMs) > mix.leadMs + START_MS) {
+            while (untilMs(mix.mixOutMs) > mix.leadMs + START_MS && !transitions().skipRequested) {
                 if (!transitions().canMix(token)) return
                 delay(FRAME_MS)
             }
@@ -630,6 +631,9 @@ internal class DesktopSmartDj(
         const val LEAD_MS = 2_800L
         const val QUICK_LEAD_MS = 900L
         const val START_MS = 500L
+
+        // A song that enters in its middle is loaded from there first, which takes a while on a slow connection.
+        const val LOAD_MS = 3_000L
         const val LATE_MS = 500L
         const val MIN_FADE_MS = 300.0
         const val SKIP_FADE_MS = 400f

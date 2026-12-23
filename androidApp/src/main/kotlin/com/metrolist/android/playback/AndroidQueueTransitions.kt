@@ -102,6 +102,9 @@ internal class AndroidQueueTransitions(
 
         // A seeked player needs about this long until it is heard; the muted correction takes care of the rest.
         private const val SMART_DJ_START_ALLOWANCE_MS = 250L
+
+        // A song that enters in its middle is loaded from there first, which takes a while on a slow connection.
+        private const val SMART_DJ_LOAD_ALLOWANCE_MS = 4_000L
         private const val SMART_DJ_SETTLE_MS = 250L
         private const val SMART_DJ_LATE_MS = 500L
         private const val SMART_DJ_MIN_FADE_MS = 300L
@@ -1093,7 +1096,8 @@ internal class AndroidQueueTransitions(
         val plan = mappedSmartDjPlan()
         if (plan != null) {
             val reachableMs = positionMs + smartDjSongTime(SMART_DJ_MAPPED_PREROLL_MS + SMART_DJ_START_ALLOWANCE_MS)
-            if (reachableMs < plan.mixOutMs) return
+            val loadMs = if (plan.cueInMs > SMART_DJ_MAPPED_PREROLL_MS) SMART_DJ_LOAD_ALLOWANCE_MS else 0L
+            if (reachableMs + smartDjSongTime(loadMs) < plan.mixOutMs) return
             if (reachableMs - plan.mixOutMs <= SMART_DJ_LATE_MS) {
                 startSmartDjTransition(plan.toTransition(SMART_DJ_MAPPED_PREROLL_MS), plan.mixOutMs, plan)
                 return
@@ -1312,7 +1316,15 @@ internal class AndroidQueueTransitions(
                     return@launch
                 }
                 SmartDj.reportTransition(active = true)
-                if (immediate || player.getRealtimePositionMs() > fadeStartMs) fadeStartMs = player.getRealtimePositionMs()
+                val runningFromMs = player.getRealtimePositionMs()
+                if (immediate || runningFromMs > fadeStartMs) {
+                    // A song that loaded too slowly still gets to its cue: the fade moves to the beat that is played then.
+                    val untilCueMs = if (immediate || cueMs == null) 0.0 else (cueMs - player.nextPlaybackPositionMs) / incomingRate
+                    val cuedAtMs = runningFromMs + (untilCueMs.coerceAtLeast(0.0) * outgoingRate).toLong()
+                    val outgoingMap = SmartDj.Maps.get(player.currentPlaybackResource.value?.videoId)
+                    fadeStartMs = if (cuedAtMs > runningFromMs) outgoingMap?.snap(cuedAtMs) ?: cuedAtMs else cuedAtMs
+                    smartDjFadeStartMs = fadeStartMs
+                }
 
                 // Nobody hears the incoming song yet, so a late start is corrected before the fade, not during it.
                 val renderedAt = SystemClock.elapsedRealtime()

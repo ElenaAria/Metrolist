@@ -13,25 +13,26 @@ object SmartDjFileMapper {
         val decoder = AudioDecoder(file.path)
         try {
             if (decoder.duration > SMART_DJ_MAX_SONG_MS) return null
-            var analyzer: SmartDjSongAnalyzer? = null
-            var samples = ShortArray(0)
+            // The decoder cuts the padding off the first Opus frame but keeps its time, so the second frame tells the start.
+            val first = decoder.readPCMFrame() ?: return null
+            val second = decoder.readPCMFrame() ?: return null
+            val firstMs = first.size / 2 / decoder.audioChannels * 1_000.0 / decoder.sampleRate
+            val startMs = decoder.frameGrabber.timestamp / 1_000.0 - firstMs
+            val analyzer = SmartDjSongAnalyzer(decoder.sampleRate, decoder.audioChannels, startMs)
+            analyzer.accept(first)
+            analyzer.accept(second)
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val data = decoder.readPCMFrame() ?: break
-                val target =
-                    analyzer ?: SmartDjSongAnalyzer(
-                        decoder.sampleRate,
-                        decoder.audioChannels,
-                        startMs = decoder.frameGrabber.timestamp / 1_000.0,
-                    ).also { analyzer = it }
-                val count = data.size / 2
-                if (samples.size < count) samples = ShortArray(count)
-                for (i in 0 until count) samples[i] = ((data[2 * i].toInt() and 0xff) or (data[2 * i + 1].toInt() shl 8)).toShort()
-                target.accept(samples, count)
+                analyzer.accept(decoder.readPCMFrame() ?: break)
             }
-            return analyzer?.finish()
+            return analyzer.finish()
         } finally {
             decoder.close()
         }
+    }
+
+    private fun SmartDjSongAnalyzer.accept(data: ByteArray) {
+        val samples = ShortArray(data.size / 2) { ((data[2 * it].toInt() and 0xff) or (data[2 * it + 1].toInt() shl 8)).toShort() }
+        accept(samples, samples.size)
     }
 }
