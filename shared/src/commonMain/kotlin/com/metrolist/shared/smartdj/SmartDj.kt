@@ -14,6 +14,8 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.Volatile
 
 data class SmartDjState(
@@ -59,6 +62,8 @@ data class SmartDjLive(
     val plan: SmartDjMixPlan? = null,
     /** True while either song is still being analyzed as a whole. */
     val analyzing: Boolean = false,
+    /** In a performance, how many of the coming songs are analyzed and how many take part. */
+    val lineUp: Pair<Int, Int>? = null,
 )
 
 sealed interface SmartDjCommand {
@@ -221,26 +226,46 @@ object SmartDj {
 
     /** Whole-song maps of recent songs, keyed by video ID. */
     object Maps {
-        private const val MAX_ENTRIES = 24
+        private const val MAX_ENTRIES = 160
         private val lock = SynchronizedObject()
         private val maps = linkedMapOf<String, SmartDjSongMap>()
+
+        /** Keeps maps between sessions, so a song is loaded and analyzed only once. */
+        @Volatile
+        var store: SmartDjMapStore? = null
+
+        /** The map of [videoId] from memory or from an earlier session. */
+        suspend fun recall(videoId: String): SmartDjSongMap? =
+            get(videoId) ?: store?.let { store ->
+                withContext(Dispatchers.IO) { store.load(videoId)?.let(SmartDjMapCodec::decode) }?.also { map ->
+                    synchronized(lock) { remember(videoId, map) }
+                }
+            }
+
+        private fun remember(
+            videoId: String,
+            map: SmartDjSongMap,
+        ) {
+            maps.remove(videoId)
+            maps[videoId] = map
+            while (maps.size > MAX_ENTRIES) maps.remove(maps.keys.first())
+        }
 
         fun get(videoId: String?): SmartDjSongMap? =
             videoId?.let {
                 synchronized(lock) { maps[it] }
             }
 
-        fun put(
+        suspend fun put(
             videoId: String,
             map: SmartDjSongMap,
         ) {
-            synchronized(lock) {
-                maps.remove(videoId)
-                maps[videoId] = map
-                while (maps.size > MAX_ENTRIES) maps.remove(maps.keys.first())
+            synchronized(lock) { remember(videoId, map) }
+            withContext(Dispatchers.IO) {
+                store?.save(videoId, SmartDjMapCodec.encode(map))
+                map.bpm?.takeIf { map.hasGrid }?.let { Tempos.record(videoId, it) }
+                Profiles.record(videoId, SmartDjSongProfile.from(map))
             }
-            map.bpm?.takeIf { map.hasGrid }?.let { Tempos.record(videoId, it) }
-            Profiles.record(videoId, SmartDjSongProfile.from(map))
         }
     }
 

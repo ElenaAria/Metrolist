@@ -152,6 +152,7 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
             earlyBassSwap = plan.earlyBassSwap,
             loopMs = if (outgoing) plan.loopMs else 0L,
             echoDelayMs = plan.echoDelayMs,
+            swap = plan.swap,
         )
     }
 

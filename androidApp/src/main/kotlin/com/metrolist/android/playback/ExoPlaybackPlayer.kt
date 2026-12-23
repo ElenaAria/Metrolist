@@ -2464,7 +2464,8 @@ class ExoPlaybackPlayer(
         val incoming = nextPlayer ?: return
         val outgoing = exo
         val style = transition.style
-        val (outgoingGain, incomingGain) = SmartDjCurves.gains(style, progress)
+        val swap = transition.swap
+        val (outgoingGain, incomingGain) = SmartDjCurves.gains(style, progress, swap)
         smartDjFading = true
         transitionGain = outgoingGain
         nextTransitionGain = incomingGain
@@ -2477,9 +2478,13 @@ class ExoPlaybackPlayer(
         val incomingTracker = silenceSupport.getValue(incoming).playoutTracker
         if (outgoing.audioSessionId == incoming.audioSessionId && outgoingTracker.mayFadePcm && incomingTracker.mayFadePcm) {
             outgoingTracker.fade =
-                PcmCrossfade.Fade(false, progress, spanMs.fadeDurationMs(), outgoingSpeed) { SmartDjCurves.gains(style, it).first }
+                PcmCrossfade.Fade(false, progress, spanMs.fadeDurationMs(), outgoingSpeed) {
+                    SmartDjCurves.gains(style, it, swap).first
+                }
             incomingTracker.fade =
-                PcmCrossfade.Fade(true, progress, incomingSpanMs.fadeDurationMs(), incomingSpeed) { SmartDjCurves.gains(style, it).second }
+                PcmCrossfade.Fade(true, progress, incomingSpanMs.fadeDurationMs(), incomingSpeed) {
+                    SmartDjCurves.gains(style, it, swap).second
+                }
         } else {
             outgoingTracker.fade = null
             incomingTracker.fade = null

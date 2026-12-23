@@ -31,6 +31,9 @@ enum class SmartDjSource {
 
     /** The user's own songs or playlist, ordered for smooth tempo steps. */
     PLAYLIST,
+
+    /** A full DJ set: every coming song is analyzed, the best fit plays next, and songs may start and end anywhere. */
+    PERFORMANCE,
 }
 
 data class SmartDjTransition(
@@ -54,6 +57,8 @@ data class SmartDjTransition(
     val threeBand: Boolean = false,
     val earlyBassSwap: Boolean = false,
     val echoDelayMs: Int = SmartDjDeckControl.DEFAULT_ECHO_DELAY_MS,
+    /** Where a performance blend hands over, or null for the gradual curves. */
+    val swap: SmartDjSwap? = null,
 )
 
 /** Why Smart DJ suggests a mapped transition; shown to the user. */
@@ -96,6 +101,21 @@ enum class SmartDjMixReason {
 
     /** A long live ending, such as applause, is skipped. */
     SKIPS_LIVE_ENDING,
+
+    /** The outgoing song leaves right after its chorus or drop. */
+    LEAVES_AFTER_PEAK,
+
+    /** The outgoing build-up leads into the incoming song's drop instead of its own. */
+    BUILD_INTO_DROP,
+
+    /** The incoming song enters in its middle, at a section it is known for. */
+    MID_SONG_ENTRY,
+
+    /** The incoming song raises the energy of the set. */
+    ENERGY_UP,
+
+    /** The incoming song brings the energy of the set down for a breather. */
+    ENERGY_DOWN,
 }
 
 /** Planning switches from the user's Smart DJ settings, plus what Smart DJ learned. */
@@ -138,6 +158,10 @@ data class SmartDjMixPlan(
     val echoDelayMs: Int = SmartDjDeckControl.DEFAULT_ECHO_DELAY_MS,
     val outgoingKey: SmartDjKey? = null,
     val incomingKey: SmartDjKey? = null,
+    /** Where a performance blend hands over, or null for the gradual curves. */
+    val swap: SmartDjSwap? = null,
+    /** Where the incoming song takes over, in its own time; it tells how much of it will have been heard. */
+    val landingMs: Long = cueInMs,
 )
 
 object SmartDjPlanner {
@@ -153,7 +177,8 @@ object SmartDjPlanner {
     const val MAX_PHASE_NUDGE = 0.02
     const val MIN_NUDGE_MS = 1_500L
 
-    // A matched tempo returns to normal at about 0.1 % per second, which is not heard as a speed change.
+    /** How fast a song returns to its own tempo after a mix, which is not heard as a change of speed. */
+    const val TEMPO_RELEASE_PER_SECOND = 0.001
     const val TEMPO_RELEASE_MS = 60_000L
     const val VINYL_STOP_MS = 2_500L
     const val CUT_MS = 800L
@@ -179,6 +204,7 @@ object SmartDjPlanner {
     private const val MAX_LONG_FADE_MS = 40_000L
     private const val VOCAL_CLASH_DB = 3f
     private const val MIN_LOUDNESS_GAIN = 0.5f
+    private const val AUDIBLE_GAIN = 0.97f
 
     // Mixes start in the last part of a song: never before this share of it, nor long before the planned fade.
     private const val EARLIEST_MIX_SHARE = 0.6
@@ -319,7 +345,7 @@ object SmartDjPlanner {
     }
 
     /** Three quarters of a beat, so the repeats fall between the beats instead of against them. */
-    private fun echoDelayMs(beatMs: Double): Int = (beatMs * ECHO_BEATS).roundToInt()
+    internal fun echoDelayMs(beatMs: Double): Int = (beatMs * ECHO_BEATS).roundToInt()
 
     /**
      * Picks the next transition style. Matching tempos favour long blends and filter sweeps; far-apart
@@ -643,16 +669,8 @@ object SmartDjPlanner {
         // A cut switches in the middle of its fade, so the fade starts half its length before the beat.
         if (style == SmartDjTransitionStyle.CUT) mixOut = (mixOut - fadeMs / 2).coerceAtLeast(0L)
 
-        // Louder incoming songs enter at the outgoing level and rise to their own afterwards.
-        val gain =
-            if (options.loudnessMatching) {
-                // What counts is the level after playback normalization, which may already have matched the songs.
-                val difference = (outgoing.typicalEnergyDb + outgoingGainDb) - (incoming.typicalEnergyDb + incomingGainDb)
-                10.0.pow(difference / 20.0).toFloat().coerceIn(MIN_LOUDNESS_GAIN, 1f)
-            } else {
-                1f
-            }
-        if (gain < 0.97f) reasons += SmartDjMixReason.LOUDNESS_MATCHED
+        val gain = incomingGain(outgoing, incoming, options, outgoingGainDb, incomingGainDb)
+        if (gain < AUDIBLE_GAIN) reasons += SmartDjMixReason.LOUDNESS_MATCHED
         if (tempo != null) reasons += SmartDjMixReason.TEMPO_MATCHED
         return SmartDjMixPlan(
             style = style,
@@ -674,6 +692,26 @@ object SmartDjPlanner {
             outgoingKey = outgoing.key.takeIf { outgoing.keyConfidence >= MIN_KEY_CONFIDENCE },
             incomingKey = incoming.key.takeIf { incoming.keyConfidence >= MIN_KEY_CONFIDENCE },
         )
+    }
+
+    /**
+     * Louder incoming songs enter at the outgoing level and rise to their own afterwards. What counts is the level
+     * after playback normalization, which may already have matched the songs.
+     */
+    fun incomingGain(
+        outgoing: SmartDjSongMap,
+        incoming: SmartDjSongMap,
+        options: SmartDjPlanOptions,
+        outgoingGainDb: Float,
+        incomingGainDb: Float,
+    ): Float {
+        if (!options.loudnessMatching) return 1f
+        val difference = (outgoing.typicalEnergyDb + outgoingGainDb) - (incoming.typicalEnergyDb + incomingGainDb)
+        return 10.0
+            .pow(difference / 20.0)
+            .toFloat()
+            .coerceIn(MIN_LOUDNESS_GAIN, 1f)
+            .let { if (it < AUDIBLE_GAIN) it else 1f }
     }
 
     private fun isTrance(

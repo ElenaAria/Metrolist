@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.metrolist.desktop.state.app.AppState
+import com.metrolist.desktop.state.app.DesktopNavigation
 import com.metrolist.desktop.state.content.ArtistState
 import com.metrolist.desktop.state.content.PlaylistAlbumState
 import com.metrolist.desktop.state.playback.ListenTogetherState
@@ -86,6 +87,10 @@ import com.metrolist.shared.generated.resources.show_lyrics
 import com.metrolist.shared.generated.resources.show_queue
 import com.metrolist.shared.generated.resources.sleep_label
 import com.metrolist.shared.generated.resources.sleep_timer
+import com.metrolist.shared.generated.resources.smart_dj
+import com.metrolist.shared.generated.resources.smart_dj_active
+import com.metrolist.shared.generated.resources.smart_dj_home_subtitle
+import com.metrolist.shared.generated.resources.smart_dj_mixing
 import com.metrolist.shared.generated.resources.stop_music_after_set_time
 import com.metrolist.shared.generated.resources.stopping_after_current_song
 import com.metrolist.shared.generated.resources.stopping_at_end_of_playlist
@@ -96,6 +101,7 @@ import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.settings.displayNames
+import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.state.SongLikeState
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.ExpressiveSwitch
@@ -107,6 +113,7 @@ import com.metrolist.shared.ui.components.lyrics.LyricsEditorScreen
 import com.metrolist.shared.ui.components.playbackMarquee
 import com.metrolist.shared.ui.equalizer.EqualizerDialog
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
 import com.metrolist.shared.ui.menu.CursorDropdownMenu
 import com.metrolist.shared.ui.menu.LyricsProviderDialog
 import com.metrolist.shared.ui.menu.LyricsSearchDialog
@@ -121,6 +128,7 @@ import com.metrolist.shared.ui.menu.rememberDeleteUploadAction
 import com.metrolist.shared.ui.menu.songPrimaryActions
 import com.metrolist.shared.ui.menu.suggestToHostMenuAction
 import com.metrolist.shared.ui.menu.tempoPitchMenuAction
+import com.metrolist.shared.ui.navigation.Screen
 import com.metrolist.shared.ui.playback.LocalPlaybackController
 import com.metrolist.shared.utils.ShareUrls
 import org.jetbrains.compose.resources.stringResource
@@ -539,6 +547,7 @@ fun PlayerMenuPanel(
         PlayerState.isListenTogetherGuest() ||
             (isInListenTogetherRoom && listenTogetherRole == ListenTogetherRoomRole.GUEST)
     var showTempoPitch by remember { mutableStateOf(false) }
+    val smartDjState by SmartDj.state.collectAsState()
     var showEqualizer by remember { mutableStateOf(false) }
     if (showEqualizer) {
         EqualizerDialog(
@@ -635,6 +644,23 @@ fun PlayerMenuPanel(
                     },
                 ),
                 listOfNotNull(
+                    currentTrack?.takeUnless { isListenTogetherGuest }?.let {
+                        PlayerMenuAction(
+                            MetrolistIconsOutlined.AutoAwesome,
+                            stringResource(Res.string.smart_dj),
+                            stringResource(
+                                when {
+                                    smartDjState.transitionActive -> Res.string.smart_dj_mixing
+                                    smartDjState.active -> Res.string.smart_dj_active
+                                    else -> Res.string.smart_dj_home_subtitle
+                                },
+                            ),
+                        ) {
+                            onDismiss()
+                            PlayerState.closeFullscreenPlayer()
+                            DesktopNavigation.navigate(Screen.SmartDj)
+                        }
+                    },
                     equalizerMenuAction(onOpen = { showEqualizer = true }),
                     tempoPitchMenuAction(varispeed) { showTempoPitch = true },
                     onShowDetailsDialog?.let { action ->

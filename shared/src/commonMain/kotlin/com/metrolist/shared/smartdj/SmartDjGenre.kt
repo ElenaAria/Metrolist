@@ -98,27 +98,29 @@ enum class SmartDjGenre {
         const val STEADY_TEMPO = 0.67f
         private const val CLUB_SECTION_MS = 20_000L
 
+        /** Kicks on nearly every beat. */
+        private const val FOUR_ON_THE_FLOOR = 0.85f
+
         private fun djFriendly(map: SmartDjSongMap): Boolean =
             map.introEndMs - map.firstAudioMs >= CLUB_SECTION_MS || map.lastAudioMs - map.outroStartMs >= CLUB_SECTION_MS
 
         fun classify(map: SmartDjSongMap): SmartDjGenre {
             val bpm = map.bpm ?: return if (map.typicalEnergyDb < -24f) CHILL else UNSTEADY
-            val steady = map.hasGrid && map.tempoStability >= STEADY_TEMPO
-            if (!steady) return UNSTEADY
+            if (!map.steadyGrid) return UNSTEADY
             val heavyBass = map.bassShare >= 0.35f
             // Hip-hop needs a dominant low end; a bass-heavy pop song at the same tempo stays pop.
             val subHeavy = map.bassShare >= 0.45f
-            val denseOnsets = map.onsetDensity >= 2.6f
             return when {
-                subHeavy && bpm in 130.0..175.0 && map.tempoStability < 0.9f && map.onsetDensity < 2.2f -> HIP_HOP
-
-                subHeavy && bpm in 70.0..100.0 -> HIP_HOP
+                // Slow readings count too: fast club music, such as 180 BPM hardcore, reads as half its tempo.
+                map.drums >= FOUR_ON_THE_FLOOR && heavyBass && bpm <= 152.0 -> ELECTRONIC
 
                 // Club tracks are built for DJs: a long beat-only intro or outro sets them apart from dance pop.
-                bpm in 115.0..152.0 && map.tempoStability >= 0.8f && map.confidence >= 0.5f && !denseOnsets &&
+                bpm in 115.0..152.0 && map.tempoStability >= 0.8f && map.confidence >= 0.5f && map.onsetDensity < 2.6f &&
                     djFriendly(map) -> ELECTRONIC
 
-                denseOnsets && !heavyBass && bpm >= 95.0 -> ROCK
+                subHeavy && map.drums < 0.8f && map.onsetDensity < 3.5f && (bpm < 105.0 || bpm in 130.0..175.0) -> HIP_HOP
+
+                map.onsetDensity >= 2.6f && !heavyBass && bpm >= 95.0 -> ROCK
 
                 bpm < 95.0 && map.onsetDensity < 1.6f -> CHILL
 

@@ -1,4 +1,4 @@
-package com.metrolist.android.ui.screens
+package com.metrolist.shared.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.metrolist.android.playback.LocalPlayerConnection
 import com.metrolist.shared.db.MusicDatabase
 import com.metrolist.shared.db.entities.toSongItem
 import com.metrolist.shared.generated.resources.Res
@@ -51,6 +50,7 @@ import com.metrolist.shared.generated.resources.smart_list_workout
 import com.metrolist.shared.generated.resources.smart_lists
 import com.metrolist.shared.generated.resources.smart_lists_analyzed
 import com.metrolist.shared.generated.resources.smart_lists_desc
+import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.smartdj.SmartDj
 import com.metrolist.shared.smartdj.SmartDjGenre
 import com.metrolist.shared.smartdj.SmartDjListPreset
@@ -60,13 +60,13 @@ import com.metrolist.shared.smartdj.SmartDjSongProfile
 import com.metrolist.shared.smartdj.SmartDjSource
 import com.metrolist.shared.ui.icons.MetrolistIconsOutlined
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
-import org.koin.compose.koinInject
 import kotlin.math.roundToInt
 
 private const val MIN_BPM = 60f
@@ -93,9 +93,11 @@ private val GENRE_NAMES =
 
 /** Smart lists built from the songs Smart DJ analyzed; each one plays as a queue, with or without Smart DJ. */
 @Composable
-internal fun SmartListsSection(currentSongId: String?) {
-    val playerConnection = LocalPlayerConnection.current ?: return
-    val database: MusicDatabase = koinInject()
+internal fun SmartListsSection(
+    database: MusicDatabase,
+    currentSongId: String?,
+    onPlayList: (songs: List<SongItem>, title: String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var profiles by remember { mutableStateOf<Map<String, SmartDjSongProfile>>(emptyMap()) }
     // Profiles grow while songs play, so the lists are rebuilt when the song changes.
@@ -118,7 +120,7 @@ internal fun SmartListsSection(currentSongId: String?) {
                 }
             if (songs.isEmpty()) return@launch
             if (withDj) SmartDj.start(SmartDjSource.PLAYLIST, songs.first())
-            playerConnection.playQueue(songs, queueTitle = getString(title), finite = true)
+            onPlayList(songs, getString(title))
         }
     }
 

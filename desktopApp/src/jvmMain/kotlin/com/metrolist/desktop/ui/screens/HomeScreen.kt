@@ -71,6 +71,7 @@ import com.metrolist.shared.ui.menu.rememberCursorContextMenuState
 import com.metrolist.shared.ui.navigation.ContentMaxWidth
 import com.metrolist.shared.ui.navigation.Screen
 import com.metrolist.shared.ui.screens.HomeContent
+import com.metrolist.shared.ui.screens.SmartDjHomeCard
 import com.metrolist.shared.ui.screens.homeContentText
 import com.metrolist.shared.ui.screens.pageKey
 import com.metrolist.shared.ui.screens.toHomeSection
@@ -174,6 +175,13 @@ fun HomeScreen() {
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+                item(key = "smart_dj") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        Box(Modifier.widthIn(max = ContentMaxWidth)) {
+                            SmartDjHomeCard(onClick = { DesktopNavigation.navigate(Screen.SmartDj) })
                         }
                     }
                 }

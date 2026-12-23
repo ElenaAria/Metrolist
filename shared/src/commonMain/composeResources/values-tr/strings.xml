@@ -2659,6 +2659,15 @@
     <string name="smart_dj_reason_loop">Yükselişi döngüye alır</string>
     <string name="smart_dj_reason_loudness">Ses seviyesi eşlendi</string>
     <string name="smart_dj_reason_live_ending">Canlı kapanışı atlar</string>
+    <string name="smart_dj_start_performance">DJ performansı</string>
+    <string name="smart_dj_start_performance_desc">Sıradaki şarkıları analiz eder, en iyi uyanı çalar; şarkılara en güzel yerinden, gerekirse ortasından girip çıkar.</string>
+    <string name="smart_dj_performance_active">DJ performansı açık</string>
+    <string name="smart_dj_line_up_analyzed">Sıradaki %2$d şarkıdan %1$d tanesi analiz edildi</string>
+    <string name="smart_dj_reason_after_peak">Zirveden sonra çıkar</string>
+    <string name="smart_dj_reason_build_into_drop">Yükselişi sıradaki drop’a bağlar</string>
+    <string name="smart_dj_reason_mid_song">Şarkıya ortasından girer</string>
+    <string name="smart_dj_reason_energy_up">Enerjiyi yükseltir</string>
+    <string name="smart_dj_reason_energy_down">Enerjiyi düşürür</string>
     <string name="smart_dj_genre_electronic">Elektronik</string>
     <string name="smart_dj_genre_hip_hop">Hip-hop</string>
     <string name="smart_dj_genre_pop">Pop</string>

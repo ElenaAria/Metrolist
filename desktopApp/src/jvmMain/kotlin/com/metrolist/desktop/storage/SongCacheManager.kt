@@ -26,6 +26,7 @@ import com.metrolist.shared.playback.canReuseCachedAudio
 import com.metrolist.shared.playback.downloadSabrAudio
 import com.metrolist.shared.playback.ffmpeg.CapturedPlaybackStream
 import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
+import com.metrolist.shared.playback.readWholeSong
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.storage.audioCacheBudget
@@ -549,6 +550,25 @@ object SongCacheManager {
             false
         }
     }
+
+    /**
+     * Runs [read] on the complete audio of [resource], which stays in the session's cache for playback when that is allowed.
+     *
+     * @param mayLoad false to take only songs that are stored or that playback has begun to load
+     */
+    suspend fun <T : Any> readSong(
+        resource: PlaybackResource,
+        mayLoad: Boolean,
+        read: suspend (File) -> T?,
+    ): T? =
+        readWholeSong(
+            resource = resource,
+            captures = playbackCaptureDirectory(),
+            budgetBytes = if (sessionCachingAllowed()) sessionCaptureBudget() else 0L,
+            audioQuality = currentAudioQuality(),
+            mayLoad = mayLoad,
+            read = read,
+        )
 
     private fun currentAudioQuality(): AudioQuality =
         try {

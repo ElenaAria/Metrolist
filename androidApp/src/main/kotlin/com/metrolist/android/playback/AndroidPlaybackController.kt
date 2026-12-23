@@ -140,6 +140,12 @@ class AndroidPlaybackController(
         connection.addToQueue(songs)
     }
 
+    override fun arrangeQueue(order: List<Int>): Boolean {
+        val entries = connection.queueState.value.entries
+        if (order.size != entries.size || order.any { it !in entries.indices }) return false
+        return connection.reorderQueueEntries(order.map { entries[it].key })
+    }
+
     override fun startSleepTimer(
         durationMs: Long,
         fadeOut: Boolean,

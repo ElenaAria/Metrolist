@@ -893,6 +893,12 @@ class AudioPlayer(
         return decoder?.getCurrentPosition()?.coerceAtLeast(0L) ?: 0L
     }
 
+    /** Mixes this player's song in a Smart DJ session, or null before its output opens. */
+    val smartDjDeck: SmartDjDeck? get() = renderer?.smartDjDeck
+
+    /** Position to a fraction of a millisecond, or null while a seek runs or no output is open. */
+    internal fun exactPositionMs(): Double? = if (activeSeekPosition != null) null else renderer?.exactPositionMs()
+
     fun getBufferedPositionMs(): Long {
         val d = decoder ?: return 0L
         val dur = d.duration

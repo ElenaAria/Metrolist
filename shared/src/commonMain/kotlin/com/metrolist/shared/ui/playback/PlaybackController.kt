@@ -255,6 +255,9 @@ interface PlaybackController {
 
     fun reorderQueue(order: List<Int>): Boolean = false
 
+    /** Reorders the queue for a Smart DJ session, also while the user locked it against stray drags. */
+    fun arrangeQueue(order: List<Int>): Boolean = reorderQueue(order)
+
     fun selectQueueChip(chipId: String) = Unit
 
     fun toggleShuffle() = Unit

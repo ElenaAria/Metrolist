@@ -1,20 +1,21 @@
 # Smart DJ
 
-Smart DJ is an Asteri feature on Android. It picks what plays next and mixes every transition like a DJ. The Smart DJ screen opens from the card under the Home chips.
+Smart DJ is an Asteri feature on Android and desktop. It picks what plays next and mixes every transition like a DJ. The Smart DJ screen opens from the card under the Home chips, on desktop also from the player menu. Both apps share the screen (`shared/.../ui/screens/SmartDjScreen.kt`), the analysis and the planning; each runs the transitions on its own player.
 
 ## Sessions
 
-A session starts in one of three ways:
+A session starts in one of four ways:
 
+- **DJ performance** plays a set: it analyzes the coming songs, picks the next one by how well it fits, and enters and leaves songs wherever it sounds good. See [DJ performance](#dj-performance).
 - **Start from this song** plays a radio queue that follows the current song.
 - **Let me choose** plays the same queue and lists the next three songs on the Smart DJ screen. Tapping one moves it to play next; otherwise the first one plays.
 - **Mix my queue** keeps the playlist or queue that is playing and reorders its upcoming songs for small tempo steps, using tempos Smart DJ learned earlier. Songs without a known tempo keep their order after the known ones.
 
-`SmartDj` in `shared/.../smartdj/SmartDj.kt` holds the session state. While a session runs, Android treats crossfade as enabled and same-album gapless playback as disabled, so every transition prepares the next song on its own player. Stopping the session restores the user's crossfade preferences. Learned tempos are stored per song in `smartDjTempoCache`, which backups do not carry.
+`SmartDj` in `shared/.../smartdj/SmartDj.kt` holds the session state. While a session runs, crossfade counts as enabled and same-album gapless playback as disabled, so every transition prepares the next song on its own player. Stopping the session restores the user's crossfade preferences. Learned tempos are stored per song in `smartDjTempoCache`, which backups do not carry.
 
 ## Analysis
 
-Each Android player has a `SmartDjDeckAudioProcessor` in its PCM chain, after normalization and before silence skipping and Sonic, so it sees the song's own timeline. During a session it feeds `SmartDjAnalyzer`, which works in 10 ms hops:
+Each Android player has a `SmartDjDeckAudioProcessor` in its PCM chain, after normalization and before silence skipping and Sonic, so it sees the song's own timeline. On desktop a `SmartDjDeck` sits between the equalizer and the tempo filter of every `AudioRenderer`. During a session both feed `SmartDjAnalyzer`, which works in 10 ms hops:
 
 - Loudness: a running average for the song and the last 2.5 seconds.
 - Onsets: rises in the low band below 150 Hz plus half the full-band rise.
@@ -34,13 +35,22 @@ On synthetic tracks between 92 and 140 BPM the tempo error stays below 0.05 % an
 
 Beatmatch mode starts the incoming song 8 seconds early at zero volume so its deck learns the beat grid. The planner then matches its tempo within 6 %, trying half and double time, and nudges it by at most 2 % until the beats line up. Live tempos are only matched at a confidence of 0.5 or more. Sonic keeps the pitch the user chose. After the transition the song keeps the matched tempo and returns to its own tempo over 60 seconds in steps of at most 0.25 %, because every tempo change makes Media3 drain and restart the audio processors. The next mix starts from the tempo the audible song plays at, so no deck jumps in speed. When either tempo is unknown, the transition mixes without tempo changes.
 
-Mix style is chosen on the Smart DJ screen or in the player menu. The player menu also turns Smart DJ on for the queue that is playing, without leaving it, and offers **Mix now** while a session runs.
+Mix style is chosen on the Smart DJ screen. On Android the player menu has it too, turns Smart DJ on for the queue that is playing, without leaving it, and offers **Mix now** while a session runs.
 
 ## Whole-song maps
 
-While a session runs, `SmartDjSongMapper` maps the audible song and the prepared next song as a whole. It completes the song's capture in `DirectPlaybackCache`, copies it to a temporary file, decodes it with `MediaExtractor` and `MediaCodec` and feeds `SmartDjSongAnalyzer`. The map holds the tempo, one beat grid fitted over the whole song, the end of the leading silence, where the song first and last reaches its typical loudness (intro end and outro start, within 4 dB of the median second), the start of the trailing silence and the strongest early rise of at least 5 dB as the drop. The last 24 maps stay in memory. Songs that are not captured completely, such as some SABR streams, keep the live analysis.
+`SmartDjSongAnalyzer` takes the decoded audio of a complete song and returns its `SmartDjSongMap`. It works in four steps:
 
-On a synthetic 193-second song the map took 57 ms on the build machine and found the tempo within 0.3 %, the structure within 1 to 2 seconds and the grid within 8 ms. Decoding time on phones has not been measured.
+1. `SmartDjSpectrum` measures loudness and rises in five bands every 10 ms, an attack curve every millisecond, and the chroma for the key.
+2. `SmartDjBeatTracker` finds the tempo from the autocorrelation of the rises and fits one beat grid over the whole song. It rounds to a whole or half BPM only when the grid drifts by at most 30 ms over the song, then moves the grid onto the real attacks. Songs whose tempo moves get a list of beats instead.
+3. `SmartDjStructure` picks the first beat of the bar, mostly from chord changes and bass, and cuts the song into sections on bar lines. It prefers sections of 4 and 8 bars and names each one intro, verse, build, peak, break or outro from its loudness and drums compared with the rest of the song.
+4. From the sections follow the intro end, the outro start, the drop (the clearest step up into a peak in the first 60 %) and the chorus. Songs without a grid fall back to loudness per second.
+
+`snap` moves a time to a beat, a bar or a phrase; phrases count from the start of the section they are in.
+
+While a session runs, Android maps the audible song and the prepared next one, and desktop maps the audible song and the next one, or three with **Let me choose**. Android decodes with `MediaExtractor` and `MediaCodec` (`SmartDjSongMapper`), desktop with the FFmpeg decoder that also plays the song (`SmartDjFileMapper`). `readWholeSong` hands over the audio: a downloaded or cached file as it is, the capture of a song that is playing after fetching the rest, or a fresh download that stays in `DirectPlaybackCache` so the song need not be loaded again to play. With the song cache turned off the download is deleted after the analysis. Songs over 20 minutes, podcasts and live streams are not mapped.
+
+The last 160 maps stay in memory. `SmartDjMapFiles` keeps up to 1000 more as small JSON files in the cache directory, so a song is analyzed only once; `SmartDjMapCodec.VERSION` discards them when the analysis changes.
 
 When both songs are mapped, `SmartDjPlanner.bestTransition` replaces the time-based planning:
 
@@ -52,13 +62,38 @@ When both songs are mapped, `SmartDjPlanner.bestTransition` replaces the time-ba
 
 The live panel shows the suggested style, the out and in points, the length, both tempos and the reasons. Picking a style plans the transition again with that style. **Mix now** uses the suggested plan.
 
+## DJ performance
+
+`SmartDjConductor` leads a performance on both platforms; the player implements `SmartDjBooth`. It has the next 12 songs of the queue analyzed (4 on mobile data) and also considers songs up to 60 places ahead that were analyzed before. When fewer than four songs follow, the session starts the radio of the current song. Every analyzed song is rated by `SmartDjPerformance.rate`:
+
+- The best transition into it, over all pairs of an exit and an entry. Exits are section ends and every eight bars inside long sections, entries are section starts, so both songs always meet on a phrase. An exit after a peak scores high, one right before the chorus low, unless the build-up runs into the drop of the next song. A song plays at least 35 seconds, aims at 80 to 130 depending on its family, and leaves at least 45 seconds of the next one.
+- How well the key and the tempo fit. Matched blends stay within 6 % of the tempo the playing song will have by then.
+- The energy curve of the set, which climbs over four songs and then takes a breather.
+- Less for a repeated artist and for songs further back in the queue, more for songs that lost before.
+
+The winner moves to the next place in the queue. The choice is final 15 seconds before its mix. A song the user moves to the next place stays there, and a seek past the planned moment plans again. Each pair of songs draws a fixed bit of luck per session, so the plan does not change while it is watched but differs between sessions.
+
+Blends of a performance hand over at one moment (`SmartDjSwap`), the first beat of a phrase: until then the outgoing song keeps its bass and mids and the incoming one only adds its highs, afterwards the other way round. Two basslines or two voices therefore never play together, whether or not the analysis noticed them. An effect seldom comes back within three mixes. **Mix now** takes one of the next bars and the best entry from there.
+
 ## Timing
 
 A session checks every 50 ms whether the next mix is due, also with the screen off. The incoming song starts muted up to 2.5 seconds ahead of the fade (1 second for **Mix now**), or later when its cue is closer to its start, so its first beats are not lost. The planner compares where it is with where it has to be when the fade starts, and corrects the difference with up to 10 % speed while nobody hears it. If a seek or a late analysis passed the planned moment, the mix waits for the last beat from which the fade still fits.
 
 Android renders audio up to 750 ms before it is heard. `setSmartDjFade` therefore publishes the progress together with the song position it belongs to, negative before the fade starts. `PcmCrossfade` and the decks work out the progress of each block from its own place in the song, so volumes, filters, echo and effects meet at the same moment. Players with separate audio sessions use player volume for the fade. The crossfader is applied to newly rendered audio, so on a shared session it is heard with that delay.
 
-A tempo change flushes the audio processors without moving the song. The deck recognizes this by the position and keeps its effects and its analysis; only a seek or a new song resets them.
+On Android, a tempo change flushes the audio processors without moving the song. The deck recognizes this by the position and keeps its effects and its analysis; only a seek or a new song resets them.
+
+## Desktop playback
+
+`DesktopSmartDj` runs the sessions on the desktop. `DesktopQueueTransitions` still prepares and promotes the next song, about 14 seconds before the mix, and hands the transition itself to it.
+
+Both songs play on their own output line. A `SmartDjDeckCue` tells each deck where the fade lies in its own song, and the deck works out the volume, filters and effects of every 5 ms of audio from there. Once the two songs are lined up, everything else meets by itself, however much audio waits in the outputs.
+
+To line them up, the incoming song starts silently 2.8 seconds ahead. When an output begins to play is not known in advance, so `lineUp` reads both positions 40 times at irregular intervals and moves the incoming song by the difference, until it is below 1.5 ms. Positions advance in steps of up to 10 ms on Windows; between two steps they are only ever behind, so the most advanced readings count. A song that enters with its first notes has silence in front of it. After a pause during the mix the distance is measured again and closed in one short crossfade. If the next song does not play in time, the mix is given up and planned again.
+
+`SmartDjStretch` matches the tempo. FFmpeg's `atempo` moves attacks by up to 20 ms, which is heard as a double hit when two drum patterns overlap. `SmartDjStretch` copies the audio as it is and skips or repeats about 8 ms at a quiet, similar spot now and then, so attacks stay intact. After the mix the deck returns to the song's own tempo at 0.1 % per second and to its own level over ten seconds. The user's playback speed and pitch still go through `atempo`, so beats line up less exactly at other speeds.
+
+The incoming song becomes the current one at the handover, not at the end of the fade. Skipping silence is off during a session, because it would move the beats. Smart DJ does not mix while casting, in a Listen Together room, on another device, with repeat one, or when playback stops after the current song.
 
 ## Starting a session
 
@@ -66,14 +101,14 @@ The Smart DJ screen has a song search. Picking a result starts a session with re
 
 ## Genres, keys and refinements
 
-`SmartDjSongAnalyzer` also measures a song's key, vocal sections, bass share, onset density, tempo stability and chorus. `SmartDjKeyDetector` builds a chromagram with Goertzel filters over C3..B6 on every other 4096-sample frame at about 11 kHz and picks the best Krumhansl-Kessler key; keys are compared on the Camelot wheel. Vocals are guessed from the mid band (300 Hz..3.4 kHz): its share of the song and how much it flickers within each second, against the song's medians. Tempo stability is the share of six windows whose local tempo agrees within 1.5 %.
+`SmartDjSongAnalyzer` also measures a song's key, vocal sections, bass share, onset density and tempo stability. `SmartDjKeyDetector` picks the best Krumhansl-Kessler key for the song's chroma; keys are compared on the Camelot wheel. A minor key can be reported as its relative major, which is next to it on the wheel. Vocals are guessed from the mid band (300 Hz..3.4 kHz): its share of the song and how much it flickers within each second, against the song's medians. Tempo stability is the share of the song that keeps to its beat grid.
 
 `SmartDjGenre.classify` guesses a family from those features. It is a mixing hint, not a catalogue label:
 
 | Family | Guess | Rules |
 | --- | --- | --- |
-| Electronic | Steady 115..152 BPM, confident grid, sparse onsets, and an intro or outro of at least 20 seconds | Blends of 16 to 64 beats from the incoming intro, phrase alignment, build-up loop, 32-beat filter sweeps for trance-like songs |
-| Hip-hop | Bass share of 0.45 or more at 70..100 BPM, or half-time 130..175 | 8 to 16 beats, blends and cuts, echo-outs, rewinds only between two hip-hop songs, early bass swap so 808s never overlap, optional chorus entry |
+| Electronic | Heavy bass and a low hit on at least 85 % of the beats, or a steady 115..152 BPM with sparse onsets and an intro or outro of at least 20 seconds | Blends of 16 to 64 beats from the incoming intro, phrase alignment, build-up loop, 32-beat filter sweeps for trance-like songs |
+| Hip-hop | Bass share of 0.45 or more below 105 BPM, or half-time 130..175, without a low hit on every beat | 8 to 16 beats, blends and cuts, echo-outs, rewinds only between two hip-hop songs, early bass swap so 808s never overlap, optional chorus entry |
 | Pop | Steady tempo without the other traits | 16- to 32-beat blends with echo-out |
 | Free tempo | Tempo stability under 0.67 | No beatmatching, echo-outs or 8-second fades at the quietest moment of the last 15 seconds before the fade must start, later seconds preferred |
 | Rock | Dense onsets without heavy bass | Short blends or cuts on the beat, long live endings skipped |
@@ -124,10 +159,16 @@ The echo of a transition repeats every three quarters of a beat. The decks apply
 
 ## Verification
 
-The analyzer, planner and deck effects were checked on synthetic audio outside the app. The transition styles and performance effects were checked the same way: filter cutoffs, the echo-out tail, volume curves, style choice and timing. Listening tests on devices, and measurements on real songs, are still needed for tempo detection, outro timing, phase alignment, the echo levels, the vinyl stop sound and CPU use.
+Checked outside the app, on 21 recordings, three of them with known beats, and 8 synthetic songs:
+
+- Beats of songs with a steady tempo are within 1.1 ms (95th percentile), and the first beat of the bar was right in all 11 songs with known bars. A synthetic song with a drifting tempo stays within 17 ms. Section borders of the synthetic songs were found with a precision of 0.88 and a recall of 0.98.
+- `SmartDjStretch` keeps attacks within 11 ms up to 6 % and within 6 ms at 1 %, and doubled or lost none.
+- The desktop player mixed real files on a simulated sound card that reports its position in 10 ms steps. The two songs met within 2 ms, as measured on the recorded output, also after pausing. Skipping, seeking, stopping the session, moving the crossfader and a song that ends during its fade were run through as well.
+
+Not checked: how any of it sounds, real sound cards and Bluetooth, the accuracy and the CPU use on phones, and vocal detection on real songs.
 
 ## Smart lists
 
 The Smart DJ screen builds playlists from the songs Smart DJ analyzed. `SmartDjSmartLists.build` filters `SmartDj.Profiles` by tempo (half and double time count, so a 160 BPM range also takes 80 BPM songs), genre family, energy and key, takes the 100 most recently analyzed matches and orders them with `orderForFlow`. Energy is relative: the analyzed songs are split into quiet, medium and loud thirds by their typical loudness, and energy is not filtered below nine songs. Ready-made lists are running (150–180 BPM, loud), workout (120–150 BPM, loud), party (115–132 BPM, electronic, pop or hip-hop), focus (60–110 BPM, quiet), chill (chill or free-tempo families, quiet) and songs in a key next to the playing song's on the Camelot wheel. A custom list takes a tempo range and genre families. Each list plays as a finite queue, with or without Smart DJ mixing it. Song details come from the local database, so songs missing from it are left out.
 
-With **Analyze every song** on (the default), songs played outside a Smart DJ session are mapped too, so the lists grow from everyday listening. Mapping completes the song's download, so a skipped song uses a little more data. Songs that already have a profile are not mapped again outside a session.
+With **Analyze every song** on (the default), songs played outside a Smart DJ session are mapped too, so the lists grow from everyday listening. Mapping completes the song's download, so a skipped song uses a little more data; desktop waits 20 seconds before it starts. Songs that already have a profile are not mapped again outside a session.

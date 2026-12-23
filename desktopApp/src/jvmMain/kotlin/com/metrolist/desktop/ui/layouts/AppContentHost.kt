@@ -90,11 +90,13 @@ import com.metrolist.shared.ui.navigation.ContentMaxWidth
 import com.metrolist.shared.ui.navigation.LocalNavigator
 import com.metrolist.shared.ui.navigation.NavigationTransition
 import com.metrolist.shared.ui.navigation.Screen
+import com.metrolist.shared.ui.screens.SmartDjScreen
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -228,7 +230,7 @@ fun AppContentHost(
                         )
                     }
 
-                    Screen.Library, Screen.Statistics, Screen.ListenTogether -> {
+                    Screen.Library, Screen.Statistics, Screen.ListenTogether, Screen.SmartDj -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                             Box(Modifier.widthIn(max = ContentMaxWidth).fillMaxSize()) {
                                 when (destination) {
@@ -243,6 +245,14 @@ fun AppContentHost(
 
                                     Screen.Statistics -> {
                                         StatsScreen()
+                                    }
+
+                                    Screen.SmartDj -> {
+                                        SmartDjScreen(
+                                            database = koinInject(),
+                                            onNavigateBack = { navigator.goBack() },
+                                            onPlayList = { songs, _ -> PlayerState.playTrack(songs.first(), songs) },
+                                        )
                                     }
 
                                     else -> {
