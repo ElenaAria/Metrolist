@@ -162,6 +162,8 @@ data class SmartDjMixPlan(
     val swap: SmartDjSwap? = null,
     /** Where the incoming song takes over, in its own time; it tells how much of it will have been heard. */
     val landingMs: Long = cueInMs,
+    /** The section it takes over with, when its structure is known. */
+    val landingKind: SmartDjSectionKind? = null,
 )
 
 object SmartDjPlanner {

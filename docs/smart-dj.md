@@ -66,14 +66,20 @@ The live panel shows the suggested style, the out and in points, the length, bot
 
 `SmartDjConductor` leads a performance on both platforms; the player implements `SmartDjBooth`. It has the next 12 songs of the queue analyzed (4 on mobile data) and also considers songs up to 60 places ahead that were analyzed before. When fewer than four songs follow, the session starts the radio of the current song. Every analyzed song is rated by `SmartDjPerformance.rate`:
 
-- The best transition into it, over all pairs of an exit and an entry. Exits are section ends and every eight bars inside long sections, entries are section starts, so both songs always meet on a phrase. An exit after a peak scores high, one right before the chorus low, unless the build-up runs into the drop of the next song. A song plays at least 35 seconds, aims at 80 to 130 depending on its family, and leaves at least 45 seconds of the next one.
+- The best transition into it, over all pairs of an exit and an entry. Exits are section ends and every eight bars inside long sections, entries are section starts, so both songs always meet on a phrase. An exit after a peak scores high, one right before the chorus low, unless the build-up runs into the drop of the next song. A song plays at least 35 seconds, aims at 80 to 130 depending on its family, and leaves at least 45 seconds of the next one. The aim follows a rhythm of nine mixes (`PACE`): songs follow each other faster while the energy climbs, down to half the time, and then one gets more room.
 - How well the key and the tempo fit. Matched blends stay within 6 % of the tempo the playing song will have by then.
 - The energy curve of the set, which climbs over four songs and then takes a breather.
 - Less for a repeated artist and for songs further back in the queue, more for songs that lost before.
 
 The winner moves to the next place in the queue. The choice is final 15 seconds before its mix. A song the user moves to the next place stays there, and a seek past the planned moment plans again. Each pair of songs draws a fixed bit of luck per session, so the plan does not change while it is watched but differs between sessions.
 
-Blends of a performance hand over at one moment (`SmartDjSwap`), the first beat of a phrase: until then the outgoing song keeps its bass and mids and the incoming one only adds its highs, afterwards the other way round. Two basslines or two voices therefore never play together, whether or not the analysis noticed them. An effect seldom comes back within three mixes. **Mix now** takes one of the next bars and the best entry from there.
+Blends of a performance hand over at one moment (`SmartDjSwap`), the first beat of a phrase: until then the outgoing song keeps its bass and mids and the incoming one only adds its highs, afterwards the other way round. Two basslines or two voices therefore never play together, whether or not the analysis noticed them. An effect seldom comes back within three mixes.
+
+A performance remembers its last moves so it does not repeat itself. Each recent song that came in with a chorus makes the next chorus entry less attractive, so others enter at a verse or a build-up. The same goes for build-ups that run into the next drop, for loops, for runs of blends, and for rewinds, which stay away for six mixes. Where the outgoing song would calm down after its peak, a build-up of the incoming one is preferred, because it rises towards its own peak. Songs whose tempos lie too far apart may meet in a cut, which costs little only when it lands on a chorus.
+
+In 2000 simulated mixes of made-up songs, 47 to 57 % of the songs entered at a peak (80 % for hip-hop, whose songs open with one), the median song played 83 to 92 seconds, and no mix fell short of the 35 and 45 seconds above.
+
+**Mix now** takes one of the next bars and the best entry from there.
 
 ## Timing
 

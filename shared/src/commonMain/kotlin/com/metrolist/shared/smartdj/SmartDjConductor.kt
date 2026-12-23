@@ -75,6 +75,8 @@ class SmartDjConductor(
     private val hopeless = mutableMapOf<Any, SmartDjSongMap>()
     private val passedOver = mutableMapOf<Any, Int>()
     private val artists = ArrayDeque<String>()
+    private val landings = ArrayDeque<SmartDjSectionKind?>()
+    private val reasons = ArrayDeque<List<SmartDjMixReason>>()
     private var mixes = 0
     private var playing: SmartDjTrack? = null
     private var heardFromMs = 0L
@@ -133,6 +135,8 @@ class SmartDjConductor(
         hopeless.clear()
         passedOver.clear()
         artists.clear()
+        landings.clear()
+        reasons.clear()
         mixes = 0
         playing = null
         entryMs = null
@@ -161,8 +165,12 @@ class SmartDjConductor(
 
     /** Tells the conductor that the next song came in with [plan]. */
     fun mixed(plan: SmartDjMixPlan) {
-        entryMs = plan.cueInMs
+        entryMs = plan.landingMs
         mixes++
+        landings.addLast(plan.landingKind)
+        reasons.addLast(plan.reasons)
+        while (landings.size > MAX_MOVES) landings.removeFirst()
+        while (reasons.size > MAX_MOVES) reasons.removeFirst()
     }
 
     private suspend fun analyzeAhead() {
@@ -329,7 +337,14 @@ class SmartDjConductor(
         choice = Choice(current, stage.map, winner, best)
     }
 
-    private fun set(): SmartDjSet = SmartDjSet(mixes = mixes, styles = SmartDj.recentStyles, artists = artists.toList())
+    private fun set(): SmartDjSet =
+        SmartDjSet(
+            mixes = mixes,
+            styles = SmartDj.recentStyles,
+            artists = artists.toList(),
+            landings = landings.toList(),
+            reasons = reasons.toList(),
+        )
 
     private fun stage(fromMs: Long): SmartDjStage? {
         val map = playing?.let { mapOf(it.song) } ?: return null
@@ -353,6 +368,7 @@ class SmartDjConductor(
         /** Songs further back in the queue take part when an earlier session already analyzed them. */
         const val REACH = 60
         const val MAX_ARTISTS = 6
+        const val MAX_MOVES = 4
         const val JUMP_MS = 2_500L
 
         /** Time the player needs from a decision to the first note of the mix. */

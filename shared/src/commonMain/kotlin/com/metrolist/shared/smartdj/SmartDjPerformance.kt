@@ -26,7 +26,14 @@ data class SmartDjSet(
     val styles: List<SmartDjTransitionStyle> = emptyList(),
     /** Artists of the last songs including the current one, newest last. */
     val artists: List<String> = emptyList(),
-)
+    /** What the last songs came in with, newest last; null where the section is unknown. */
+    val landings: List<SmartDjSectionKind?> = emptyList(),
+    /** Why the last mixes were made the way they were, newest last. */
+    val reasons: List<List<SmartDjMixReason>> = emptyList(),
+) {
+    /** How many of the last three mixes used [move]. */
+    fun recently(move: SmartDjMixReason): Int = reasons.takeLast(3).count { move in it }
+}
 
 /** A song that could play next. */
 class SmartDjCandidate<T>(
@@ -86,6 +93,11 @@ object SmartDjPerformance {
     private const val SOFT_FADE_MS = 9_000.0
     private const val SOFT_BEAT_MS = 500.0
     private const val MID_SONG = 0.12
+    private const val LANDINGS_REMEMBERED = 3
+    private const val STALE_LANDING = 0.09
+    private const val STALE_DROP_SWAP = 0.55
+    private const val STALE_BLEND = 0.09
+    private const val STALE_LOOP = 0.5
 
     /** Tempos this far apart can still meet in a cut, where they never overlap. */
     private const val CUT_TEMPO_GAP = 0.14
@@ -98,6 +110,9 @@ object SmartDjPerformance {
 
     /** Steps of energy a set wants from song to song: it climbs, breathes and climbs again. */
     private val ENERGY_STEPS = doubleArrayOf(0.06, 0.08, 0.06, 0.02, -0.14, 0.08, 0.10, 0.0, -0.10)
+
+    /** How long songs play in the same rhythm: they follow each other faster while the set climbs, then one gets room. */
+    private val PACE = doubleArrayOf(1.0, 0.8, 0.6, 0.55, 1.35, 1.0, 0.7, 0.5, 1.25)
 
     private class Edge(
         val ms: Long,
@@ -137,11 +152,11 @@ object SmartDjPerformance {
         var best: SmartDjScoredPlan? = null
         var bestValue = Double.NEGATIVE_INFINITY
         for (exit in exits) {
-            val exitScore = exitScore(exit, stage, soon)
+            val exitScore = exitScore(exit, stage, set, soon)
             val tempo = stage.tempoAt(exit.ms)
             val match = match(outgoing, tempo, incoming)
             for (entry in entries) {
-                val base = exitScore + meeting(exit, entry) + entryScore(entry, incoming, set)
+                val base = exitScore + meeting(exit, entry, set) + entryScore(entry, incoming, set)
                 val shapes = shapes(outgoing, incoming, exit, match != null, beatMs, options)
                 for (shape in if (style ==
                     null
@@ -342,6 +357,7 @@ object SmartDjPerformance {
     private fun exitScore(
         exit: Edge,
         stage: SmartDjStage,
+        set: SmartDjSet,
         soon: Boolean,
     ): Double {
         val before = exit.before
@@ -387,7 +403,7 @@ object SmartDjPerformance {
             }
         if (soon) return place * 0.4 - (exit.ms - stage.fromMs) / 8_000.0
         val heard = (exit.ms - stage.heardFromMs).toDouble() / stage.tempo
-        val target = targetHeardMs(stage.map.genre)
+        val target = targetHeardMs(stage.map.genre) * PACE[set.mixes % PACE.size]
         val time =
             when {
                 heard < target * 0.6 -> -2.0 * (target * 0.6 - heard) / (target * 0.6)
@@ -428,7 +444,7 @@ object SmartDjPerformance {
                 }
 
                 SmartDjSectionKind.BUILD -> {
-                    0.25
+                    0.45
                 }
 
                 SmartDjSectionKind.INTRO -> {
@@ -452,30 +468,56 @@ object SmartDjPerformance {
         val late = entry.ms.toDouble() / map.durationMs.coerceAtLeast(1L)
         // Every third song may come in from its beginning, so the set breathes.
         val breath = if (before == null && set.mixes % 3 == 2) 0.2 else 0.0
-        return kind + short + breath - if (late > LATE_ENTRY) (late - LATE_ENTRY) * 3 else 0.0
+        return kind + short + breath - staleness(after?.kind, set) - if (late > LATE_ENTRY) (late - LATE_ENTRY) * 3 else 0.0
+    }
+
+    /** One chorus after the other wears off, so every song that came in the same way makes the next one less welcome. */
+    private fun staleness(
+        landing: SmartDjSectionKind?,
+        set: SmartDjSet,
+    ): Double {
+        if (landing == null) return 0.0
+        val again = set.landings.takeLast(LANDINGS_REMEMBERED).count { it == landing }
+        return again * again * STALE_LANDING
     }
 
     /** What the end of one song and the start of the other make of each other. */
     private fun meeting(
         exit: Edge,
         entry: Edge,
+        set: SmartDjSet,
     ): Double {
         val landing = entry.after?.kind
         val strong = landing == SmartDjSectionKind.PEAK
         val leaving = exit.before?.kind
         val coming = exit.after?.kind
         return when {
-            // The outgoing build-up runs into the incoming drop.
-            exit.between && leaving == SmartDjSectionKind.BUILD -> if (strong) 1.7 else -0.4
+            // The outgoing build-up runs into the incoming drop. The surprise only works while it is one.
+            exit.between && leaving == SmartDjSectionKind.BUILD -> {
+                if (strong) 1.7 - set.recently(SmartDjMixReason.BUILD_INTO_DROP) * STALE_DROP_SWAP else -0.4
+            }
 
-            exit.between && coming == SmartDjSectionKind.PEAK -> if (strong) 0.9 else 0.0
+            exit.between && coming == SmartDjSectionKind.PEAK -> {
+                if (strong) 0.9 else 0.0
+            }
 
-            leaving == SmartDjSectionKind.BREAK && !strong && landing != SmartDjSectionKind.VERSE -> -0.4
+            // Where the outgoing song would calm down, the incoming one starts to rise towards its own peak.
+            leaving == SmartDjSectionKind.PEAK && landing == SmartDjSectionKind.BUILD && coming != SmartDjSectionKind.PEAK -> {
+                0.35
+            }
+
+            leaving == SmartDjSectionKind.BREAK && !strong && landing != SmartDjSectionKind.VERSE -> {
+                -0.4
+            }
 
             // From full energy into a song that has not started yet the floor empties.
-            leaving == SmartDjSectionKind.PEAK && landing == SmartDjSectionKind.INTRO -> -0.25
+            leaving == SmartDjSectionKind.PEAK && landing == SmartDjSectionKind.INTRO -> {
+                -0.25
+            }
 
-            else -> 0.0
+            else -> {
+                0.0
+            }
         }
     }
 
@@ -566,16 +608,17 @@ object SmartDjPerformance {
                                 overlap(incoming, entry.ms - preMs * match, entry.ms.toDouble())
                         // A light lead-in may run for eight bars; two full arrangements only for a few beats.
                         0.35 + 0.35 * (beats / 32) * (1 - overlap) - 1.2 * (beats / 32) * overlap - (if (beats < 3.5) 0.15 else 0.0) +
-                            if (shape.loopMs > 0.0) 0.1 else 0.0
+                            if (shape.loopMs > 0.0) 0.25 - set.recently(SmartDjMixReason.LOOPED_BUILD) * STALE_LOOP else 0.0
                     }
                 }
 
                 SmartDjTransitionStyle.FILTER_SWEEP -> {
-                    0.15
+                    0.3
                 }
 
                 SmartDjTransitionStyle.CUT -> {
-                    val change = if (match != null) 0.0 else -tempoGap / CUT_TEMPO_GAP * 0.35 - (if (tempoGap > CUT_TEMPO_GAP) 0.6 else 0.0)
+                    val far = if (tempoGap > CUT_TEMPO_GAP) slam(entry) else 0.0
+                    val change = if (match != null) 0.0 else -tempoGap / CUT_TEMPO_GAP * 0.35 - far
                     val family =
                         if (genre == SmartDjGenre.HIP_HOP) {
                             0.2
@@ -592,11 +635,12 @@ object SmartDjPerformance {
                 }
 
                 SmartDjTransitionStyle.VINYL_STOP -> {
-                    if (match != null) -0.6 else -0.2
+                    if (match != null) -0.6 else -0.05
                 }
 
+                // A crowd pleaser once in a while, and a nuisance more often.
                 SmartDjTransitionStyle.REWIND -> {
-                    -0.15
+                    if (SmartDjTransitionStyle.REWIND in set.styles) -1.0 else 0.15
                 }
             }
         if (match != null && shape.style != SmartDjTransitionStyle.CUT) score += if (tempoGap <= 0.015) 0.15 else -(tempoGap - 0.015) * 10
@@ -606,11 +650,16 @@ object SmartDjPerformance {
         if (shape.style != SmartDjTransitionStyle.BLEND) {
             if (set.styles.lastOrNull() == shape.style) score -= 0.6
             if (shape.style in set.styles.takeLast(3)) score -= 0.25
-        } else if (set.styles.size >= 3 && set.styles.takeLast(3).all { it == SmartDjTransitionStyle.BLEND }) {
-            score -= 0.15
+        } else {
+            // A long run of blends asks for something else, but never for something that does not fit better.
+            val run = set.styles.asReversed().takeWhile { it == SmartDjTransitionStyle.BLEND }
+            score -= min(4, run.size) * STALE_BLEND
         }
         return score
     }
+
+    /** What a cut between far-apart tempos costs: straight into a chorus it sounds meant, anywhere else like a mistake. */
+    private fun slam(entry: Edge): Double = if (entry.after?.kind == SmartDjSectionKind.PEAK) 0.25 else 0.6
 
     /** How full a stretch of a song sounds, 0..1; drums weigh in, because two drum patterns need more care than two pads. */
     private fun overlap(
@@ -728,6 +777,7 @@ object SmartDjPerformance {
             incomingKey = incoming.key?.takeIf { incoming.keyConfidence >= SmartDjPlanner.MIN_KEY_CONFIDENCE },
             swap = if (blend && match != null) SmartDjSwap((preMs / fadeMs).toFloat(), (beatMs / fadeMs).toFloat()) else null,
             landingMs = entry.ms,
+            landingKind = entry.after?.kind,
         )
     }
 
