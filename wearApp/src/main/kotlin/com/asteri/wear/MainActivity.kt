@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -90,7 +91,8 @@ class MainActivity : ComponentActivity() {
         settings.options
             .map { it.closeOffWrist }
             .distinctUntilChanged()
-            .flatMapLatest { enabled -> if (enabled) WristState.onWrist(this) else flowOf(true) }
+            // Opened by hand while the watch is off, the remote stays until the watch was worn and is taken off again.
+            .flatMapLatest { enabled -> if (enabled) WristState.onWrist(this).dropWhile { !it } else flowOf(true) }
             .collectLatest { onWrist -> if (!onWrist) close() }
     }
 
