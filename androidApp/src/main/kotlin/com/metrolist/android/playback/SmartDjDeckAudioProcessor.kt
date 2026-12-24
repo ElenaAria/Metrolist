@@ -136,7 +136,12 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
         // The outgoing song stays untouched until its fade starts; the incoming one is prepared while it is muted.
         if (current == null || (current.role == SmartDjDeckRole.OUTGOING && progress < 0f)) {
             if (!SmartDj.isActive) return SmartDjDeckControl.Idle
-            return SmartDjDeckControl(userFilter = SmartDj.userFilter, userEcho = SmartDj.userEcho)
+            return SmartDjDeckControl(
+                userFilter = SmartDj.userFilter,
+                userEcho = SmartDj.userEcho,
+                userEffect = SmartDj.userEffect,
+                userBeatMs = SmartDj.userBeatMs,
+            )
         }
         val plan = current.transition
         val outgoing = current.role == SmartDjDeckRole.OUTGOING
@@ -153,6 +158,8 @@ class SmartDjDeckAudioProcessor : BaseAudioProcessor() {
             loopMs = if (outgoing) plan.loopMs else 0L,
             echoDelayMs = plan.echoDelayMs,
             swap = plan.swap,
+            userEffect = SmartDj.userEffect,
+            userBeatMs = SmartDj.userBeatMs,
         )
     }
 

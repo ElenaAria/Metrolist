@@ -63,6 +63,7 @@ internal class DesktopSmartDj(
     private val fetch: suspend (SongItem) -> PlaybackResource?,
     private val readSong: suspend (PlaybackResource, Boolean, suspend (File) -> SmartDjSongMap?) -> SmartDjSongMap?,
     private val reorder: (List<Int>) -> Boolean,
+    private val insert: (SongItem, Int) -> Unit,
     private val allowed: () -> Boolean,
     private val mapDirectory: File,
 ) {
@@ -113,6 +114,8 @@ internal class DesktopSmartDj(
                         .apply { add(to, removeAt(from)) },
                 )
             }
+
+            override fun add(song: SongItem) = insert(song, queue.state.value.currentIndex + 2)
 
             override suspend fun map(track: SmartDjTrack): SmartDjSongMap? = mapSong(track.song)
         }

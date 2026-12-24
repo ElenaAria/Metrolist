@@ -827,6 +827,11 @@ internal class AndroidQueueTransitions(
                 return true
             }
 
+            override fun add(song: SongItem) {
+                val songs = BlockedContent.filterPlayableSongs(listOf(song)).filterNot { SoundProof.matches(it) }
+                if (songs.isNotEmpty()) player.insertQueueItems(player.queueState.value.currentIndex + 2, songs)
+            }
+
             // One song that cannot be analyzed must not end the session.
             override suspend fun map(track: SmartDjTrack): SmartDjSongMap? =
                 try {

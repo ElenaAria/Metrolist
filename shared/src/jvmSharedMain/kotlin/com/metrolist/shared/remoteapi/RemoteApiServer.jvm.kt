@@ -5,6 +5,8 @@
 
 package com.metrolist.shared.remoteapi
 
+import com.metrolist.shared.deviceconnect.deviceConnectLanIpv4Addresses
+import com.metrolist.shared.deviceconnect.isDeviceConnectAllowedClientAddress
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -77,14 +79,21 @@ actual class RemoteApiServer {
                                         hasOrigin = call.request.headers[HttpHeaders.Origin] != null,
                                         authorization = call.request.headers[HttpHeaders.Authorization],
                                         mcpProtocolVersion = call.request.headers["MCP-Protocol-Version"],
+                                        remoteAddress = call.request.local.remoteAddress,
+                                        fromLocalNetwork = isDeviceConnectAllowedClientAddress(call.request.local.remoteAddress),
                                         readBody = { call.readBodyWithinLimit() },
                                     )
                                 val response = handler(request)
                                 val body = response.body
+                                response.headers.forEach { (name, value) -> call.response.headers.append(name, value) }
                                 if (body == null) {
                                     call.respond(HttpStatusCode.fromValue(response.status))
                                 } else {
-                                    call.respondText(body, ContentType.Application.Json, HttpStatusCode.fromValue(response.status))
+                                    call.respondText(
+                                        body,
+                                        if (response.html) ContentType.Text.Html else ContentType.Application.Json,
+                                        HttpStatusCode.fromValue(response.status),
+                                    )
                                 }
                             }
                         }
@@ -173,3 +182,6 @@ actual fun remoteApiNetworkAddresses(): List<String> =
             .mapNotNull { it.hostAddress }
             .distinct()
     }.getOrDefault(emptyList())
+
+actual fun remoteApiLanAddresses(): List<String> =
+    deviceConnectLanIpv4Addresses().mapNotNull { it.hostAddress }.ifEmpty(::remoteApiNetworkAddresses)

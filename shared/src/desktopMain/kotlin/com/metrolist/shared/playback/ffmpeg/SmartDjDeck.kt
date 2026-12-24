@@ -10,6 +10,7 @@ import com.metrolist.shared.smartdj.SmartDjPlanner
 import com.metrolist.shared.smartdj.SmartDjStretch
 import com.metrolist.shared.smartdj.SmartDjTrackProfile
 import com.metrolist.shared.smartdj.SmartDjTransition
+import com.metrolist.shared.smartdj.SmartDjUserEffect
 import com.metrolist.shared.smartdj.smartDjSoftClip
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -41,6 +42,8 @@ class SmartDjDeck(
     private val isActive: () -> Boolean,
     private val userFilter: () -> Float,
     private val userEcho: () -> Boolean,
+    private val userEffect: () -> SmartDjUserEffect? = { null },
+    private val userBeatMs: () -> Double = { 500.0 },
 ) {
     // Used only by the thread that renders this deck.
     private var analyzer: SmartDjAnalyzer? = null
@@ -274,7 +277,15 @@ class SmartDjDeck(
         val alone =
             current == null || (current.role == SmartDjDeckRole.OUTGOING && progress < 0f) ||
                 (current.role == SmartDjDeckRole.INCOMING && progress >= 1f)
-        if (alone) return if (isActive()) SmartDjDeckControl(userFilter = userFilter(), userEcho = userEcho()) else SmartDjDeckControl.Idle
+        if (alone) {
+            if (!isActive()) return SmartDjDeckControl.Idle
+            return SmartDjDeckControl(
+                userFilter = userFilter(),
+                userEcho = userEcho(),
+                userEffect = userEffect(),
+                userBeatMs = userBeatMs(),
+            )
+        }
         val plan = current.transition
         val outgoing = current.role == SmartDjDeckRole.OUTGOING
         return SmartDjDeckControl(
@@ -290,6 +301,8 @@ class SmartDjDeck(
             loopMs = if (outgoing) plan.loopMs else 0L,
             echoDelayMs = plan.echoDelayMs,
             swap = plan.swap,
+            userEffect = userEffect(),
+            userBeatMs = userBeatMs(),
         )
     }
 

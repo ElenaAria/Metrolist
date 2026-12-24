@@ -30,7 +30,25 @@ data class SmartDjSet(
     val landings: List<SmartDjSectionKind?> = emptyList(),
     /** Why the last mixes were made the way they were, newest last. */
     val reasons: List<List<SmartDjMixReason>> = emptyList(),
+    val plan: SmartDjSetPlan = SmartDjSetPlan(),
+    /** Music heard since the session started. */
+    val playedMs: Long = 0L,
 ) {
+    /** The set after [mix] brought in a song by [artist] and the outgoing one had played for [heardMs]. */
+    fun after(
+        mix: SmartDjMixPlan,
+        artist: String,
+        heardMs: Long,
+    ): SmartDjSet =
+        copy(
+            mixes = mixes + 1,
+            styles = styles + mix.style,
+            artists = artists + artist,
+            landings = landings + mix.landingKind,
+            reasons = reasons + listOf(mix.reasons),
+            playedMs = playedMs + heardMs,
+        )
+
     /** How many of the last three mixes used [move]. */
     fun recently(move: SmartDjMixReason): Int = reasons.takeLast(3).count { move in it }
 }
@@ -98,6 +116,10 @@ object SmartDjPerformance {
     private const val STALE_DROP_SWAP = 0.55
     private const val STALE_BLEND = 0.09
     private const val STALE_LOOP = 0.5
+
+    /** A mood the user picked counts for more than the waves a set makes by itself. */
+    private const val MOOD_WEIGHT = 1.8
+    private val HARD_STYLES = setOf(SmartDjTransitionStyle.CUT, SmartDjTransitionStyle.REWIND, SmartDjTransitionStyle.VINYL_STOP)
 
     /** Tempos this far apart can still meet in a cut, where they never overlap. */
     private const val CUT_TEMPO_GAP = 0.14
@@ -220,12 +242,20 @@ object SmartDjPerformance {
         set: SmartDjSet,
     ): Double {
         val step = energy(candidate.map) - energy(outgoing)
-        val wanted = ENERGY_STEPS[set.mixes % ENERGY_STEPS.size]
+        val target = set.plan.energyAt(set.playedMs)
+        val climb =
+            if (target != null) {
+                abs(energy(candidate.map) - target) * MOOD_WEIGHT
+            } else {
+                abs(step - ENERGY_STEPS[set.mixes % ENERGY_STEPS.size]) * 1.2
+            }
         val sameArtist = set.artists.asReversed().indexOfFirst { it.isNotBlank() && it.equals(candidate.artist, ignoreCase = true) }
-        return -abs(step - wanted) * 1.2 -
+        // Waiting must not carry a song into a mood it does not belong to.
+        val patience = if (target != null) 0.015 else 0.05
+        return -climb -
             (if (candidate.map.genre == outgoing.genre) 0.0 else 0.15) -
             (if (sameArtist in 0..3) 0.8 / (sameArtist + 1) else 0.0) -
-            candidate.place * 0.02 + min(candidate.passedOver, 12) * 0.05
+            candidate.place * 0.02 + min(candidate.passedOver, 12) * patience
     }
 
     /** How driving a song is, 0..1, from its tempo, drums, density and family. */
@@ -403,7 +433,7 @@ object SmartDjPerformance {
             }
         if (soon) return place * 0.4 - (exit.ms - stage.fromMs) / 8_000.0
         val heard = (exit.ms - stage.heardFromMs).toDouble() / stage.tempo
-        val target = targetHeardMs(stage.map.genre) * PACE[set.mixes % PACE.size]
+        val target = targetHeardMs(stage.map.genre) * PACE[set.mixes % PACE.size] * set.plan.pace
         val time =
             when {
                 heard < target * 0.6 -> -2.0 * (target * 0.6 - heard) / (target * 0.6)
@@ -645,6 +675,13 @@ object SmartDjPerformance {
             }
         if (match != null && shape.style != SmartDjTransitionStyle.CUT) score += if (tempoGap <= 0.015) 0.15 else -(tempoGap - 0.015) * 10
         if (exit.before?.kind == SmartDjSectionKind.BUILD && shape.style == SmartDjTransitionStyle.VINYL_STOP) score -= 1.0
+        if (set.plan.mood == SmartDjMood.CHILL) {
+            if (shape.style in HARD_STYLES) {
+                score -= 0.7
+            } else if (shape.style == SmartDjTransitionStyle.BLEND) {
+                score += 0.2
+            }
+        }
         score += 0.3 * ln(options.learning.weight(genre, shape.style).toDouble())
         // Effects stay special: never twice in a row, and rarely within three mixes.
         if (shape.style != SmartDjTransitionStyle.BLEND) {

@@ -19,3 +19,5 @@ actual class RemoteApiServer {
 }
 
 actual fun remoteApiNetworkAddresses(): List<String> = emptyList()
+
+actual fun remoteApiLanAddresses(): List<String> = emptyList()

@@ -33,6 +33,10 @@ data class SmartDjState(
     val transitionActive: Boolean = false,
     val lastTempoBpm: Double? = null,
     val lastTempoMatched: Boolean = false,
+    /** What the user asked of a performance. */
+    val set: SmartDjSetPlan = SmartDjSetPlan(),
+    /** The kept set a performance plays again. */
+    val replay: SmartDjSavedSet? = null,
 )
 
 /** What the live DJ panel shows for one deck. */
@@ -90,6 +94,7 @@ data class SmartDjLastMix(
 object SmartDj {
     // A rating says more than a quick skip, so it moves a style's weight twice as far.
     private const val RATING_STEP = 0.3f
+    private const val DEFAULT_BEAT_MS = 500.0
 
     private val mutableLastMix = MutableStateFlow<SmartDjLastMix?>(null)
     val lastMix: StateFlow<SmartDjLastMix?> = mutableLastMix.asStateFlow()
@@ -135,6 +140,57 @@ object SmartDj {
     @Volatile
     var userEcho: Boolean = false
 
+    /** Performance effect held by the user; read by the decks on the audio thread. */
+    @Volatile
+    var userEffect: SmartDjUserEffect? = null
+
+    /** Length of a beat of the playing song, which times the held effects. */
+    @Volatile
+    var userBeatMs: Double = DEFAULT_BEAT_MS
+        private set
+
+    private val mutableWishes = MutableStateFlow<List<SmartDjWish>>(emptyList())
+
+    /** Songs the running performance has to play, oldest first. */
+    val wishes: StateFlow<List<SmartDjWish>> = mutableWishes.asStateFlow()
+
+    /** Asks the running performance to play [wish]; false when the song is already asked for or no performance runs. */
+    fun wish(wish: SmartDjWish): Boolean {
+        val running = state.value
+        if (!running.active || running.source != SmartDjSource.PERFORMANCE) return false
+        var added = false
+        mutableWishes.update { wishes ->
+            added = wishes.none { it.song.id == wish.song.id }
+            if (added) wishes + wish else wishes
+        }
+        return added
+    }
+
+    fun dropWish(songId: String) {
+        mutableWishes.update { wishes -> wishes.filterNot { it.song.id == songId } }
+    }
+
+    private val mutableProgram = MutableStateFlow(SmartDjProgram())
+    val program: StateFlow<SmartDjProgram> = mutableProgram.asStateFlow()
+
+    internal fun publishProgram(program: SmartDjProgram) {
+        mutableProgram.value = program
+    }
+
+    private val mutableSetLog = MutableStateFlow<List<SmartDjSetSong>>(emptyList())
+
+    /** What the running performance played, or the last one until the next starts. */
+    val setLog: StateFlow<List<SmartDjSetSong>> = mutableSetLog.asStateFlow()
+
+    internal fun publishSetLog(songs: List<SmartDjSetSong>) {
+        mutableSetLog.value = songs
+    }
+
+    /** Changes the mood or length of the running performance. */
+    fun changeSet(plan: SmartDjSetPlan) {
+        mutableState.update { if (it.active) it.copy(set = plan) else it }
+    }
+
     private val recentStyleLog = ArrayDeque<SmartDjTransitionStyle>()
 
     val recentStyles: List<SmartDjTransitionStyle> get() = recentStyleLog.toList()
@@ -164,6 +220,11 @@ object SmartDj {
     }
 
     fun publishLive(live: SmartDjLive) {
+        userBeatMs =
+            live.current
+                ?.bpm
+                ?.takeIf { it > 0.0 }
+                ?.let { 60_000.0 / it } ?: DEFAULT_BEAT_MS
         mutableLive.value = live
     }
 
@@ -190,8 +251,11 @@ object SmartDj {
     fun start(
         source: SmartDjSource,
         seed: SongItem?,
+        set: SmartDjSetPlan = SmartDjSetPlan(),
+        replay: SmartDjSavedSet? = null,
     ) {
-        mutableState.value = SmartDjState(active = true, source = source, seed = seed)
+        mutableWishes.value = emptyList()
+        mutableState.value = SmartDjState(active = true, source = source, seed = seed, set = set, replay = replay)
         activeSnapshot = true
     }
 
@@ -200,6 +264,9 @@ object SmartDj {
         activeSnapshot = false
         userFilter = 0f
         userEcho = false
+        userEffect = null
+        mutableWishes.value = emptyList()
+        mutableProgram.value = SmartDjProgram()
         mutableNextStyle.value = null
         recentStyleLog.clear()
         mutableLive.value = SmartDjLive()
@@ -310,6 +377,34 @@ object SmartDj {
                 val id = entry.substringBefore('=', "")
                 val profile = SmartDjSongProfile.decode(entry.substringAfter('=', ""))
                 if (id.isNotBlank() && profile != null) profiles[id] = profile
+            }
+        }
+    }
+
+    /** Sets the user kept, newest last. */
+    object SavedSets {
+        const val MAX_SETS = 30
+        private val lock = SynchronizedObject()
+
+        fun all(): List<SmartDjSavedSet> = SmartDjSavedSetCodec.decode(Settings.shared.smartDjSavedSets)
+
+        /** Keeps [songs] under [name]; false when there are already [MAX_SETS]. */
+        fun save(
+            name: String,
+            songs: List<SmartDjSetSong>,
+        ): Boolean =
+            synchronized(lock) {
+                val sets = all()
+                if (sets.size >= MAX_SETS || songs.isEmpty()) return@synchronized false
+                val id = (sets.maxOfOrNull { it.id } ?: 0L) + 1
+                Settings.shared.smartDjSavedSets =
+                    SmartDjSavedSetCodec.add(Settings.shared.smartDjSavedSets, SmartDjSavedSet(id, name, songs))
+                true
+            }
+
+        fun delete(id: Long) {
+            synchronized(lock) {
+                Settings.shared.smartDjSavedSets = SmartDjSavedSetCodec.remove(Settings.shared.smartDjSavedSets, id)
             }
         }
     }

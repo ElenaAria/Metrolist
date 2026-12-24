@@ -25,6 +25,9 @@ class ApiRequest(
     val hasOrigin: Boolean,
     val authorization: String?,
     val mcpProtocolVersion: String? = null,
+    val remoteAddress: String? = null,
+    /** Whether [remoteAddress] belongs to this device or a private network, rather than the internet. */
+    val fromLocalNetwork: Boolean = fromLoopback,
     /** Returns the body text, or null when it is larger than [REMOTE_API_MAX_BODY_BYTES]. */
     val readBody: suspend () -> String?,
 )
@@ -33,6 +36,9 @@ class ApiResponse(
     val status: Int,
     /** A JSON document, or null for an empty response. */
     val body: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    /** True when [body] is a web page instead. */
+    val html: Boolean = false,
 )
 
 /**

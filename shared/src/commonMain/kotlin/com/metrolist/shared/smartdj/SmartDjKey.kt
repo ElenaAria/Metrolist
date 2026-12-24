@@ -8,6 +8,7 @@
 
 package com.metrolist.shared.smartdj
 
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -17,6 +18,7 @@ import kotlin.math.sqrt
  * @property camelotNumber 1..12 on the Camelot wheel
  * @property camelotLetter 'A' for minor, 'B' for major
  */
+@Serializable
 data class SmartDjKey(
     val tonic: Int,
     val minor: Boolean,
@@ -45,8 +47,8 @@ data class SmartDjKey(
 
     fun isCompatibleWith(other: SmartDjKey): Boolean = distanceTo(other) <= 1
 
-    private companion object {
-        val NAMES = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+    internal companion object {
+        private val NAMES = listOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
     }
 }
 

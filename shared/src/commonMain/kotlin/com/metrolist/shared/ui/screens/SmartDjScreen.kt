@@ -1,7 +1,6 @@
 package com.metrolist.shared.ui.screens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -50,10 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.metrolist.shared.db.MusicDatabase
@@ -197,7 +194,7 @@ private const val SMART_DJ_CHOICE_COUNT = 3
 /** A performance needs songs to choose from; with fewer ahead it plays the radio of the current song. */
 private const val SMART_DJ_PERFORMANCE_SONGS = 4
 
-private data class SmartDjQueue(
+internal data class SmartDjQueue(
     val current: SongItem? = null,
     val songs: List<SongItem> = emptyList(),
     val index: Int = -1,
@@ -301,6 +298,21 @@ fun SmartDjScreen(
             if (djState.active) {
                 item(key = "live") { SmartDjLivePanel() }
             }
+            if (performing) {
+                item(key = "set") { SmartDjRunningSet() }
+                item(key = "program") { SmartDjProgramCard(controller, queue) }
+                item(key = "party") { SmartDjPartyCard() }
+            }
+            item(key = "keep-set") { SmartDjKeepSet() }
+            if (!djState.active) {
+                item(key = "saved-sets") {
+                    SmartDjSavedSets { set ->
+                        val songs = set.songs.map { it.song }
+                        SmartDj.start(SmartDjSource.PERFORMANCE, songs.first(), replay = set)
+                        onPlayList(songs, set.name)
+                    }
+                }
+            }
 
             item(key = "smart-lists") { SmartListsSection(database, currentSong?.id, onPlayList) }
             item(key = "settings") { SmartDjSettingsSection() }
@@ -395,7 +407,7 @@ private fun SmartDjStartOptions(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(Res.string.smart_dj_start), style = MaterialTheme.typography.titleMedium)
-        SmartDjSeedSearch { seed ->
+        SmartDjSongSearch(stringResource(Res.string.smart_dj_search_hint)) { seed ->
             SmartDj.start(SmartDjSource.RECOMMENDATIONS, seed)
             controller.startRadio(seed)
         }
@@ -404,12 +416,17 @@ private fun SmartDjStartOptions(
             Text(stringResource(Res.string.smart_dj_no_song), style = MaterialTheme.typography.bodyMedium)
             return@Column
         }
+        var plan by remember { mutableStateOf(storedSetPlan()) }
+        SmartDjSetChooser(plan) {
+            plan = it
+            storeSetPlan(it)
+        }
         SmartDjStartOption(
             title = stringResource(Res.string.smart_dj_start_performance),
             description = stringResource(Res.string.smart_dj_start_performance_desc),
             primary = true,
         ) {
-            SmartDj.start(SmartDjSource.PERFORMANCE, song)
+            SmartDj.start(SmartDjSource.PERFORMANCE, song, plan)
             if (queue.upcoming.size < SMART_DJ_PERFORMANCE_SONGS) controller.startRadio(song)
         }
         SmartDjStartOption(
@@ -603,31 +620,10 @@ private fun SmartDjLivePanel() {
                 Button(onClick = SmartDj::mixNow, enabled = live.canMixNow, modifier = Modifier.weight(1f)) {
                     Text(stringResource(Res.string.smart_dj_mix_now))
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    modifier =
-                        Modifier.weight(1f).pointerInput(Unit) {
-                            detectTapGestures(
-                                onPress = {
-                                    SmartDj.userEcho = true
-                                    try {
-                                        tryAwaitRelease()
-                                    } finally {
-                                        SmartDj.userEcho = false
-                                    }
-                                },
-                            )
-                        },
-                ) {
-                    Text(
-                        stringResource(Res.string.smart_dj_echo),
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).fillMaxWidth(),
-                        textAlign = TextAlign.Center,
-                    )
-                }
+                SmartDjHoldButton(stringResource(Res.string.smart_dj_echo), Modifier.weight(1f)) { SmartDj.userEcho = it }
             }
+
+            SmartDjPadRow()
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(stringResource(Res.string.smart_dj_filter), style = MaterialTheme.typography.labelLarge)
@@ -766,7 +762,7 @@ private fun SmartDjRateLastMix() {
 }
 
 @Composable
-private fun smartDjStyleName(style: SmartDjTransitionStyle): String =
+internal fun smartDjStyleName(style: SmartDjTransitionStyle): String =
     stringResource(
         when (style) {
             SmartDjTransitionStyle.BLEND -> Res.string.smart_dj_style_blend
@@ -845,7 +841,7 @@ private fun SmartDjPlanCard(
 }
 
 @Composable
-private fun smartDjReasonName(reason: SmartDjMixReason): String =
+internal fun smartDjReasonName(reason: SmartDjMixReason): String =
     stringResource(
         when (reason) {
             SmartDjMixReason.INTRO_OVER_OUTRO -> Res.string.smart_dj_reason_intro
@@ -871,9 +867,12 @@ private fun smartDjReasonName(reason: SmartDjMixReason): String =
 
 private fun formatSmartDjSeconds(ms: Long): String = "${(ms + 500) / 1_000} s"
 
-/** Song search for the song a Smart DJ session starts from. */
+/** Song search, for the song a session starts from or one that joins the set. */
 @Composable
-private fun SmartDjSeedSearch(onPick: (SongItem) -> Unit) {
+internal fun SmartDjSongSearch(
+    label: String,
+    onPick: (SongItem) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SongItem>>(emptyList()) }
@@ -910,7 +909,7 @@ private fun SmartDjSeedSearch(onPick: (SongItem) -> Unit) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            label = { Text(stringResource(Res.string.smart_dj_search_hint)) },
+            label = { Text(label) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { search() }),

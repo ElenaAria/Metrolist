@@ -88,6 +88,7 @@ import com.metrolist.shared.playback.QueueRemoval
 import com.metrolist.shared.playback.TokenlessStreamRenewal
 import com.metrolist.shared.playback.VideoFrame
 import com.metrolist.shared.playback.VideoPlayerStats
+import com.metrolist.shared.playback.asManuallyAddedQueueItem
 import com.metrolist.shared.playback.enqueueOrStartQueue
 import com.metrolist.shared.playback.ffmpeg.DirectPlaybackCache
 import com.metrolist.shared.playback.ffmpeg.isAudioOutputUnavailable
@@ -920,6 +921,11 @@ object PlayerState {
             fetch = { fetchPlaybackResource(it) },
             readSong = SongCacheManager::readSong,
             reorder = ::arrangeQueue,
+            insert = { song, index ->
+                val songs = BlockedContent.filterPlayableSongs(listOf(song)).map(SongItem::asManuallyAddedQueueItem)
+                queue.addToQueue(songs, Settings.shared.preventDuplicateTracksInQueue, insertIndex = index)
+                queueChanged()
+            },
             allowed = {
                 !sleepTimerStopAfterCurrentSong && repeatMode != RepeatMode.ONE && !deviceConnect.isActive &&
                     // Guests of a Listen Together room could not follow songs that start in the middle.

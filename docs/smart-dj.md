@@ -81,6 +81,22 @@ In 2000 simulated mixes of made-up songs, 47 to 57 % of the songs entered at a p
 
 **Mix now** takes one of the next bars and the best entry from there.
 
+### The set
+
+`SmartDjSetPlan` holds the mood and the length the user picks before a performance; both can change while it runs. With a mood, a song is rated by how close its energy is to the one the mood wants at that point (`energyAt`), instead of by the step from the song before. **Journey** without a length keeps the waves described above. **Party** also shortens how long songs play, **Chill** lengthens it and avoids cuts, rewinds and vinyl stops. The conductor counts the music that was heard, so pauses do not use up the set. The last song starts when at most two minutes are left, plays to its end, and the session stops while it plays. Open wishes can stretch the set by ten minutes.
+
+`SmartDj.program` lists what comes next: the settled choice and a forecast of three more songs, made by running the rating ahead from each predicted mix. The forecast looks at 14 analyzed songs and is made again only when something it depends on changes.
+
+A `SmartDjWish` is a song that has to play. It joins the queue behind the next song, is analyzed before the others, and gets a bonus that grows with every mix. A song that cannot be analyzed plays next once another mix has passed. Taking a wished song out of the queue drops the wish.
+
+`SmartDj.setLog` records each song with the mix that led out of it. **Keep this set** stores that in the `smartDjSavedSets` setting, which backups carry, up to 30 sets. `SmartDjMixPlan` is part of this format: rename or remove none of its fields, defaults or enum entries. Playing a set again uses the stored mixes as long as both songs play the same recording, and plans a new one where the moment was missed or a song was skipped.
+
+### Party mode
+
+`SmartDjParty` starts a `RemoteApiServer` on a free port of the local network while a performance runs, and shows its address as a QR code (`QrMatrix`, versions 1 to 6). It is separate from the remote API and needs neither its setting nor its tokens. The address holds a random 80-bit token that ends with the party; anything else is answered with 404, and clients outside private networks with 403. The page (`composeResources/files/smart_dj_party.html`) loads no scripts or styles from elsewhere and gets its texts from the string resources in the host's language.
+
+Guests search and ask for songs, which become wishes with their name. They can only ask for songs that a search of this party returned, so a request cannot carry its own data. A device may have three songs waiting and search 20 times a minute, and 30 songs can wait in all. The connection is plain HTTP, so everyone in the same network could read the requests. It does not work through a VPN that takes over all traffic, in guest networks that separate their devices, or with a firewall that blocks the app.
+
 ## Timing
 
 A session checks every 50 ms whether the next mix is due, also with the screen off. The incoming song starts muted up to 2.5 seconds ahead of the fade (1 second for **Mix now**), or later when its cue is closer to its start, so its first beats are not lost. A song that enters in its middle is brought there another 4 seconds earlier (3 on desktop), because it may have to load from that place first; if it still comes late, the fade moves to the beat at which the song reaches its cue. The planner compares where it is with where it has to be when the fade starts, and corrects the difference with up to 10 % speed while nobody hears it. If a seek or a late analysis passed the planned moment, the mix waits for the last beat from which the fade still fits.
@@ -159,6 +175,7 @@ While a session runs, the Smart DJ screen shows both decks with title, tempo (fr
 - The crossfader follows the mix. Dragging it takes over: outside a mix it starts a blend at once, and inside one it sets the position. Letting go hands the fade back to Smart DJ, which continues from that point. Reaching the end finishes the transition.
 - **Mix now** starts the next transition in its planned style.
 - **Hold for echo** adds an echo while it is held; the repeats ring out for up to three seconds after release.
+- **Hold to play** repeats the last four beats (loop) or the last quarter of a beat (stutter), or adds a siren or an air horn. The repeats come from what was just played and cover whole beats while the song runs on underneath, so the beat stays in place when they start and end (`SmartDjPads`). On Android they are heard with the delay described under [Timing](#timing).
 - The filter slider closes a low-pass to the left and raises a high-pass to the right. Releasing it near the middle turns it off.
 
 The echo of a transition repeats every three quarters of a beat. The decks apply the filter and the echo to every player, so they keep working through a transition.
@@ -171,7 +188,9 @@ Checked outside the app, on 21 recordings, three of them with known beats, and 8
 - `SmartDjStretch` keeps attacks within 11 ms up to 6 % and within 6 ms at 1 %, and doubled or lost none.
 - The desktop player mixed real files on a simulated sound card that reports its position in 10 ms steps. The two songs met within 2 ms, or 4 ms with a matched tempo, as measured on the recorded output. That held for Vorbis and Opus files, from Opus into AAC, and after pausing. The same song had its beats at the same places in all three formats, to 1 ms. Skipping, seeking, stopping the session, moving the crossfader and a song that ends during its fade were run through as well.
 
-Not checked: how any of it sounds, real sound cards and Bluetooth, the accuracy and the CPU use on phones, and vocal detection on real songs.
+The set functions were run against a simulated player with 120 made-up songs: ten sets of about an hour followed their mood and, where they had a length of 60 minutes, ended after 61 to 67. Every wish was played, and a stored set repeated all 11 of its mixes. The loop and stutter repeated without a click and left the song unchanged afterwards. The QR codes were read back with ZXing, and the party server was called over HTTP.
+
+Not checked: how any of it sounds, the party page on real phones, real sound cards and Bluetooth, the accuracy and the CPU use on phones, and vocal detection on real songs.
 
 ## Smart lists
 

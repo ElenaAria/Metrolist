@@ -9,6 +9,7 @@
 
 package com.metrolist.shared.smartdj
 
+import kotlinx.serialization.Serializable
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -212,6 +213,7 @@ enum class SmartDjTransitionStyle {
  * @property at progress of the fade at the first beat of the new phrase
  * @property beat length of one beat as a share of the fade
  */
+@Serializable
 data class SmartDjSwap(
     val at: Float,
     val beat: Float,
@@ -238,8 +240,13 @@ data class SmartDjDeckControl(
     val echoDelayMs: Int = DEFAULT_ECHO_DELAY_MS,
     /** Where a performance blend hands over bass and mids, or null for the gradual handover. */
     val swap: SmartDjSwap? = null,
+    /** Performance effect held by the user. */
+    val userEffect: SmartDjUserEffect? = null,
+    /** Length of a beat for [userEffect], in song time. */
+    val userBeatMs: Double = 500.0,
 ) {
-    val engaged: Boolean get() = role != SmartDjDeckRole.SOLO || abs(userFilter) >= USER_FILTER_DEADZONE || userEcho
+    val engaged: Boolean
+        get() = role != SmartDjDeckRole.SOLO || abs(userFilter) >= USER_FILTER_DEADZONE || userEcho || userEffect != null
 
     companion object {
         const val USER_FILTER_DEADZONE = 0.02f
@@ -482,6 +489,7 @@ class SmartDjDeckEffects(
     private var loopFrames = 0
     private var loopFilled = 0
     private var loopRead = 0
+    private val pads = SmartDjPads(sampleRate, channels)
 
     /** Keeps the newest input for a rewind; call for every block while a session runs. */
     fun record(
@@ -505,6 +513,7 @@ class SmartDjDeckEffects(
         historyWrite = 0
         historyFilled = 0
         rewindRead = -1.0
+        pads.reset()
         clearLoop()
         clearState()
     }
@@ -531,8 +540,10 @@ class SmartDjDeckEffects(
         frames: Int,
         control: SmartDjDeckControl,
     ): Boolean {
-        val releasing = !control.engaged && !userEchoDirty
+        val releasing = !control.engaged && !userEchoDirty && !pads.isPlaying
         if (releasing && amount == 0f) return false
+        // A pad has its own quick fade; the slow one of the other effects would swallow its first beat.
+        if (amount == 0f && control.userEffect != null && control.role == SmartDjDeckRole.SOLO) amount = 1f
         val samples = frames * channels
         if (dry.size < samples) dry = FloatArray(samples)
         work.copyInto(dry, 0, 0, samples)
@@ -555,6 +566,7 @@ class SmartDjDeckEffects(
         } else if (loopFrames != 0) {
             clearLoop()
         }
+        pads.repeat(work, frames, control.userEffect, control.userBeatMs, history, historyWrite, historyFilled)
 
         // Transition filters.
         val highPassHz: Float? =
@@ -668,6 +680,7 @@ class SmartDjDeckEffects(
                 userEchoDirty = false
             }
         }
+        pads.sound(work, frames, control.userEffect)
 
         var diverged = false
         for (i in 0 until frames) {

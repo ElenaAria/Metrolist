@@ -7,6 +7,7 @@
 
 package com.metrolist.shared.smartdj
 
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -133,8 +134,9 @@ data class SmartDjPlanOptions(
 
 /**
  * A transition planned from two song maps: where the fade starts in the outgoing song, how long it
- * lasts, and where the incoming song enters.
+ * lasts, and where the incoming song enters. Kept sets store it, so its names and defaults must stay readable.
  */
+@Serializable
 data class SmartDjMixPlan(
     val style: SmartDjTransitionStyle,
     val mixOutMs: Long,

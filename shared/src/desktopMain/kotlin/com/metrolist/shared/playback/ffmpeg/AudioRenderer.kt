@@ -164,6 +164,8 @@ class AudioRenderer internal constructor(
             isActive = { SmartDj.isActive },
             userFilter = { SmartDj.userFilter },
             userEcho = { SmartDj.userEcho },
+            userEffect = { SmartDj.userEffect },
+            userBeatMs = { SmartDj.userBeatMs },
         )
 
     fun isLongSilence(): Boolean =

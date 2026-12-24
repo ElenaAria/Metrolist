@@ -29,3 +29,6 @@ expect class RemoteApiServer() {
 
 /** Non-loopback IPv4 addresses other devices can use to reach this one. */
 expect fun remoteApiNetworkAddresses(): List<String>
+
+/** The same for devices in the local network, without the addresses of VPNs and virtual networks where they can be told apart. */
+expect fun remoteApiLanAddresses(): List<String>
