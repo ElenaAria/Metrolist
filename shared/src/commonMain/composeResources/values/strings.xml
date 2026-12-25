@@ -6184,6 +6184,8 @@
     <string name="smart_dj_like_mix">Like this mix</string>
     <string name="smart_dj_dislike_mix">Dislike this mix</string>
     <string name="smart_dj_mix_rated">Smart DJ will remember this</string>
+    <string name="smart_dj_preparing_next">Getting the next song ready…</string>
+    <string name="smart_dj_blocked">Smart DJ cannot mix right now. The music has to play on this device, outside a Listen Together room, with “Repeat one” and “Stop after this song” off.</string>
     <string name="smart_dj_set_mood">Mood of the set</string>
     <string name="smart_dj_mood_journey">Journey</string>
     <string name="smart_dj_mood_party">Party</string>

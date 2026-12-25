@@ -59,6 +59,7 @@ import com.metrolist.shared.generated.resources.back
 import com.metrolist.shared.generated.resources.smart_dj
 import com.metrolist.shared.generated.resources.smart_dj_active
 import com.metrolist.shared.generated.resources.smart_dj_analyzing
+import com.metrolist.shared.generated.resources.smart_dj_blocked
 import com.metrolist.shared.generated.resources.smart_dj_choices
 import com.metrolist.shared.generated.resources.smart_dj_choices_hint
 import com.metrolist.shared.generated.resources.smart_dj_crossfader
@@ -115,6 +116,7 @@ import com.metrolist.shared.generated.resources.smart_dj_opt_rewind_desc
 import com.metrolist.shared.generated.resources.smart_dj_opt_vocals
 import com.metrolist.shared.generated.resources.smart_dj_opt_vocals_desc
 import com.metrolist.shared.generated.resources.smart_dj_performance_active
+import com.metrolist.shared.generated.resources.smart_dj_preparing_next
 import com.metrolist.shared.generated.resources.smart_dj_reason_after_peak
 import com.metrolist.shared.generated.resources.smart_dj_reason_build_into_drop
 import com.metrolist.shared.generated.resources.smart_dj_reason_chorus
@@ -621,6 +623,20 @@ private fun SmartDjLivePanel() {
                     Text(stringResource(Res.string.smart_dj_mix_now))
                 }
                 SmartDjHoldButton(stringResource(Res.string.smart_dj_echo), Modifier.weight(1f)) { SmartDj.userEcho = it }
+            }
+            val waiting =
+                when {
+                    live.canMixNow || mixing -> null
+                    live.blocked -> Res.string.smart_dj_blocked
+                    live.next != null -> Res.string.smart_dj_preparing_next
+                    else -> null
+                }
+            if (waiting != null) {
+                Text(
+                    stringResource(waiting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (live.blocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             SmartDjPadRow()

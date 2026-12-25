@@ -68,6 +68,8 @@ data class SmartDjLive(
     val analyzing: Boolean = false,
     /** In a performance, how many of the coming songs are analyzed and how many take part. */
     val lineUp: Pair<Int, Int>? = null,
+    /** True while something other than the songs keeps this device from mixing. */
+    val blocked: Boolean = false,
 )
 
 sealed interface SmartDjCommand {

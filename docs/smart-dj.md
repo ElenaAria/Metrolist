@@ -105,6 +105,8 @@ Android renders audio up to 750 ms before it is heard. `setSmartDjFade` therefor
 
 On Android, a tempo change flushes the audio processors without moving the song. The deck recognizes this by the position and keeps its effects and its analysis; only a seek or a new song resets them.
 
+A mix needs the next song prepared on its own player. Ordinary playback tries that once per song; during a session `retrySmartDjPreload` tries again after two seconds, then in growing steps of up to 30. The first try can fail while the network changes, when a mix was given up, or right after the session starts on a phone that offloads audio: the player refuses a second player until the song has moved from the audio chip to the processor. The live panel says when the next song is still being prepared, and when something else keeps the device from mixing.
+
 ## Desktop playback
 
 `DesktopSmartDj` runs the sessions on the desktop. `DesktopQueueTransitions` still prepares and promotes the next song, about 14 seconds before the mix, and hands the transition itself to it.

@@ -118,6 +118,8 @@ internal class AndroidQueueTransitions(
         private const val SMART_DJ_LEARN_STEP = 0.15f
         private const val SMART_DJ_LEARN_EARLY_MS = 5_000L
         private const val SMART_DJ_QUICK_SKIP_MS = 15_000L
+        private const val SMART_DJ_PRELOAD_RETRY_MS = 2_000L
+        private const val SMART_DJ_PRELOAD_MAX_RETRY_MS = 30_000L
     }
 
     private data class ForwardPreCacheKey(
@@ -779,6 +781,15 @@ internal class AndroidQueueTransitions(
     // The audio each queued song was last found to play. Music videos can play the audio track of their song.
     private val smartDjAudioIds = mutableMapOf<String, String>()
 
+    /** When a song that could not be prepared is tried again. */
+    private class SmartDjPreloadRetry(
+        val songId: String,
+        val atMs: Long,
+        val waitMs: Long,
+    )
+
+    private var smartDjPreloadRetry: SmartDjPreloadRetry? = null
+
     private val smartDjPerforming: Boolean
         get() = SmartDj.state.value.let { it.active && it.source == SmartDjSource.PERFORMANCE }
 
@@ -959,11 +970,13 @@ internal class AndroidQueueTransitions(
             while (isActive) {
                 if (SmartDj.isActive) {
                     maybeStartSmartDjTransition(sleepTimer)
-                    SmartDj.publishLive(smartDjLive())
+                    retrySmartDjPreload(sleepTimer)
+                    SmartDj.publishLive(smartDjLive(sleepTimer))
                     delay(SMART_DJ_LIVE_INTERVAL_MS.milliseconds)
                 } else {
                     // The release of a held crossfader is not delivered once the session has stopped.
                     smartDjManualPosition = null
+                    smartDjPreloadRetry = null
                     if (SmartDj.live.value != SmartDjLive()) SmartDj.publishLive(SmartDjLive())
                     delay(SMART_DJ_IDLE_INTERVAL_MS.milliseconds)
                 }
@@ -971,7 +984,38 @@ internal class AndroidQueueTransitions(
         }
     }
 
-    private fun smartDjLive(): SmartDjLive {
+    /** Whether something keeps this device from mixing at all, whatever the songs are. */
+    private fun isSmartDjBlocked(sleepTimer: SleepTimerController): Boolean =
+        AndroidDeviceConnect.manager.remote.isActive || AndroidListenTogetherManager.isGuestPlaybackLocked ||
+            queue.repeatMode.value == Player.REPEAT_MODE_ONE || sleepTimer.isStopAfterCurrentSong
+
+    /**
+     * Prepares the next song again after that failed or its mix was given up. Ordinary playback tries each song only once
+     * and loads it at its turn, but a session can start no mix without it. Songs that keep failing are tried less often.
+     */
+    private fun retrySmartDjPreload(sleepTimer: SleepTimerController) {
+        val next = nextQueuedSong()
+        if (next?.id != smartDjPreloadRetry?.songId) smartDjPreloadRetry = null
+        val prepared = nextTrackPreloadToken?.let(player::isPreloadedPlaybackActive) == true
+        if (next == null || prepared || isCrossfading || !player.isPlaying.value || nextTrackPreloadJob?.isActive == true ||
+            isSmartDjBlocked(sleepTimer)
+        ) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val retry = smartDjPreloadRetry
+        if (retry == null) {
+            smartDjPreloadRetry = SmartDjPreloadRetry(next.id, now + SMART_DJ_PRELOAD_RETRY_MS, SMART_DJ_PRELOAD_RETRY_MS)
+            return
+        }
+        if (now < retry.atMs) return
+        val waitMs = (retry.waitMs * 2).coerceAtMost(SMART_DJ_PRELOAD_MAX_RETRY_MS)
+        smartDjPreloadRetry = SmartDjPreloadRetry(next.id, now + waitMs, waitMs)
+        Timber.tag(TAG).d("Smart DJ prepares %s again", next.id)
+        cancelNextTrackPreload()
+    }
+
+    private fun smartDjLive(sleepTimer: SleepTimerController): SmartDjLive {
         val currentSong = player.currentSong.value
         val positionMs = player.getRealtimePositionMs()
         val durationMs = player.duration.value
@@ -1036,6 +1080,7 @@ internal class AndroidQueueTransitions(
             canMixNow = !isCrossfading && nextTrackPreloadToken != null && player.isPlaying.value,
             manualCrossfader = smartDjManualPosition != null,
             lineUp = smartDjConductor.progress.takeIf { performing },
+            blocked = isSmartDjBlocked(sleepTimer),
         )
     }
 

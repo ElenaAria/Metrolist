@@ -611,6 +611,7 @@ internal class DesktopSmartDj(
                 plan = plan,
                 analyzing = listOfNotNull(current, next).any { conductor.isAnalyzing(it.id) },
                 lineUp = conductor.progress.takeIf { performing },
+                blocked = !allowed(),
             ),
         )
     }
